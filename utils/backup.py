@@ -257,6 +257,8 @@ async def check_access(bot) -> list:
         targets.append(("Force-Sub", c["id"], c.get("title"), False))
     for c in await db.ap_list_channels():
         targets.append(("Autoposter", c["_id"], c.get("title"), True))
+        for f in c.get("fsub") or []:                  # the own force-sub channels of this Autoposter channel
+            targets.append((f"Force-Sub ({str(c.get('title') or c['_id'])[:15]})", f["id"], f.get("title"), False))
     problems = []
     for label, cid, title, need_post in targets:
         name = html.escape(str(title or cid))
@@ -292,7 +294,10 @@ async def restore(bot, chat_id: int, parts: list, mode: str) -> str:
             await _restore_settings(docs[name], mode)
         else:
             await _restore_collection(name, docs[name], mode)
+    await db.drop_legacy()                       # an old backup must not bring back settings of removed features
     await S.load()
+    from utils import chanbots
+    await chanbots.runtime.reload()              # channel bots (tokens are inside ap_channels) follow the restored database
     img = await _restore_start_image(bot, chat_id, data["assets"].get("start_image"), mode)
     problems = await check_access(bot)
 

@@ -19,11 +19,12 @@ from database.db import settings as S
 from handlers import admin
 from utils.helpers import call, is_admin, notify_owner, render_caption, retry_seconds
 from utils import ads
+from utils import chanbots
 from utils import premium
 from utils import support as SUP
 from utils.keyboards import grid, kb, link as url_btn, ub
 from utils.ui import esc, head, hl
-from utils.membership import get_missing
+from utils.membership import channels_for, get_missing
 
 log = logging.getLogger(__name__)
 USER_GONE = ("blocked", "deactivated", "can't initiate", "user is deleted")
@@ -52,27 +53,55 @@ async def start_cmd(update, context: ContextTypes.DEFAULT_TYPE):
     await handle_token(context, user, msg.chat_id, token)
 
 
+def _chan_of_bot(bot):
+    """Autoposter channel id when `bot` is a channel bot, else None (main bot)."""
+    return chanbots.runtime.chan_of(bot)
+
+
 async def handle_token(context, user, chat_id: int, token: str):
-    if is_admin(user.id):  # admins bypass force-subscribe
-        link, missing = await db.get_link(token), []
-    else:                  # link lookup and channel-membership check run in parallel (faster first response)
-        link, missing = await asyncio.gather(db.get_link(token), get_missing(context.bot, user.id))
+    link = await db.get_link(token)
+    missing = []
+    if link and not is_admin(user.id):   # admins bypass force-subscribe
+        # the force-sub list of the Autoposter channel this link / bot belongs to (own list, else the global one)
+        cid = _chan_of_bot(context.bot)
+        if cid is None:
+            cid = link.get("chan")
+        missing = await get_missing(context.bot, user.id, cid)
     if not link:
         await call(context.bot.send_message, chat_id, head("❌", "Invalid Link", "THIS LINK IS WRONG OR REVOKED."),
                    reply_markup=SUP.markup())
         return
+    if await _handoff(context.bot, user, chat_id, link):
+        return
     if missing:
-        await send_gate(context, user, chat_id, token, missing)
+        await send_gate(context, user, chat_id, token, missing, cid=cid)
         return
     await request_access(context.bot, chat_id, link)
 
 
+async def _handoff(bot, user, chat_id: int, link: dict) -> bool:
+    """MAIN bot only: the link belongs to an Autoposter channel that has its OWN bot (an old post / worker link still points
+    here) -> send the user there. Admins are served here (they test links). True = handled."""
+    if chanbots.runtime.chan_of(bot) is not None or is_admin(user.id):
+        return False
+    name = chanbots.runtime.handoff(link)
+    if not name:
+        return False
+    await call(bot.send_message, chat_id,
+               head("🤖", "Open Our Bot", f"THIS POST OPENS IN <b>@{esc(name)}</b>.\n" + hl("TAP THE BUTTON TO GET YOUR FILES.")),
+               reply_markup=kb([[url_btn(f"🤖 OPEN @{name}", f"https://t.me/{name}?start={link['_id']}", raw=True)]]
+                               + SUP.row(link["_id"])))
+    return True
+
+
 # ------------------------------------------------------------------ join screen
-async def send_gate(context, user, chat_id: int, token: str = "", missing=None):
-    """Start image + caption + channel buttons + custom buttons + verify button."""
-    channels = []
-    if S.get("fsub_enabled"):
-        channels = missing if missing is not None else S.get("fsub_channels")
+async def send_gate(context, user, chat_id: int, token: str = "", missing=None, cid=None):
+    """Start image + caption + channel buttons + custom buttons + verify button.
+    cid = Autoposter channel (decides the force-sub list); None -> the channel of this bot, else the global list."""
+    if missing is not None:
+        channels = missing
+    else:
+        channels = await channels_for(cid if cid is not None else _chan_of_bot(context.bot))
     rows = grid([url_btn(f"📢 {ch['title'][:28]}", ch["link"], raw=True) for ch in channels])
     rows += [[url_btn(t, u, raw=True) for t, u in custom_row] for custom_row in S.get("custom_buttons")]
     rows.append([ub("✅ Verify" if token else "🔄 Verify", f"chk:{token}")])
@@ -98,7 +127,11 @@ async def check_callback(update, context):
     token = q.data.split(":", 1)[1]
     link = None
     if not is_admin(user.id):
-        banned, missing = await asyncio.gather(db.is_banned(user.id), get_missing(context.bot, user.id))
+        cid = _chan_of_bot(context.bot)
+        if token and cid is None:                      # main bot: the force-sub list of the link's Autoposter channel
+            link = await db.get_link(token)
+            cid = (link or {}).get("chan")
+        banned, missing = await asyncio.gather(db.is_banned(user.id), get_missing(context.bot, user.id, cid))
         if banned:
             await q.answer("🚫 YOU ARE BANNED.", show_alert=True)
             return
@@ -125,6 +158,8 @@ async def check_callback(update, context):
     if not link:
         await call(context.bot.send_message, q.message.chat_id, head("❌", "Invalid Link", "THIS LINK IS WRONG OR REVOKED."),
                    reply_markup=SUP.markup())
+        return
+    if await _handoff(context.bot, user, q.message.chat_id, link):
         return
     await request_access(context.bot, q.message.chat_id, link)
 
@@ -276,6 +311,7 @@ async def deliver_forward(bot, chat_id: int, link: dict, channel: dict) -> int:
         return 0
 
     await db.inc_views(link["_id"])
+    await db.bot_stat_inc(chanbots.runtime.key_of(bot), views=1)       # views of THIS bot (main bot or channel bot)
     minutes = S.get("autodelete")
     if minutes:
         try:
@@ -299,7 +335,13 @@ async def _unavailable(bot, chat_id):
 
 
 async def _config_problem(bot, channel, err):
+    cb = chanbots.runtime.chan_of(bot)
+    if cb is None:
+        who, key, fix = "THE BOT", "dbch", "MAKE SURE THE BOT IS ADMIN THERE, OR SET THE CHANNEL AGAIN."
+    else:                                              # a channel bot copies the files itself -> IT must be admin of the Database Channel
+        who, key = f"THE CHANNEL BOT <b>@{esc(chanbots.runtime.username(cb))}</b>", f"dbch{cb}"
+        fix = f"ADD @{esc(chanbots.runtime.username(cb))} AS ADMIN IN THE DATABASE CHANNEL. UNTIL THEN ITS USERS GET NO FILES."
     await notify_owner(
-        bot, "dbch",
-        head("⚠️", "Database Channel Error", f"<b>{esc(channel.get('title'))}</b>\n<code>{esc(err)}</code>\n\n"
-             + hl("MAKE SURE THE BOT IS ADMIN THERE, OR SET THE CHANNEL AGAIN.")))
+        bot, key,
+        head("⚠️", "Database Channel Error", f"{who} CANNOT READ <b>{esc(channel.get('title'))}</b>\n<code>{esc(err)}</code>\n\n"
+             + hl(fix)))

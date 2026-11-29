@@ -11,6 +11,9 @@ Collections
   ap_channels     Autoposter target channels/groups (timings, ON/OFF, loop mode, shuffled queue_state)
   ap_posts        Autoposter posts (thumbnail + share-link token + posted flag)
   ap_groups       Autoposter share groups: channels that post from ONE common pool (no repeats, 7-day gap)
+  ap_bot_users    users of every CHANNEL BOT (one own bot per Autoposter channel, utils/chanbots.py)
+  bot_stats       per-bot daily numbers (main bot + every channel bot): earnings, ads, views ... (UTC day)
+  join_reqs       pending join requests of the force-sub channels (only REMEMBERED, never approved by the bot)
 """
 import copy
 import datetime as dt
@@ -53,6 +56,9 @@ ap_groups_col = db["ap_groups"]       # Autoposter SHARE GROUPS: _id=group id, m
 ap_batches_col = db["ap_batches"]     # Vault Pack jobs (post type 3): resumable imgbb / Telegraph / file-store work - utils/batch.py
 vps_col = db["vps_usage"]             # _id="YYYY-MM-DD-HH" (IST): hourly VPS samples (cpu, ram, network) - utils/usage.py
 stats_col = db["daily_stats"]         # _id="YYYY-MM-DD" (IST): views, gates, imp, clk, valued, rev, verified, fallback, blocked
+bot_users_col = db["ap_bot_users"]    # _id="<chan>:<uid>", chan, uid, joined - who started a channel bot
+join_reqs_col = db["join_reqs"]       # _id="<chat>:<uid>", chat, uid, expire_at - a user who sent a join request to a force-sub channel
+bot_stats_col = db["bot_stats"]       # _id="<bot key>:<YYYY-MM-DD UTC>", key ("main" or channel id), day, rev, imp, clk, views ...
 prem_col = db["premium_orders"]       # Premium orders (FamGateway UPI): _id=our order id, uid, plan, price, status pending/paid/expired
 
 # A user can open at most this many links per day (admins are exempt). One link = 1 count, all its files are sent.
@@ -85,6 +91,7 @@ DEFAULTS = {
     "remove_caption": False,      # strip original caption
     "daily_limit": 10,            # links per user per day (admins exempt)
     # ---- Monetag rewarded ads (Telegram Mini App) - all configured from the Ads screen of the panel
+    # (these are the MAIN bot's zone / secret; every Autoposter channel can have its OWN bot with its own zone + postback)
     "ads_enabled": False,
     "ads_zone": "",               # Monetag main SDK zone id
     "ads_sdk_url": "https://libtl.com/sdk.js",   # SDK script URL exactly as in your Monetag snippet
@@ -94,19 +101,7 @@ DEFAULTS = {
     "ads_tries": 3,               # no-fill tries before files are given without an ad
     "ads_last_postback": 0,
     "ads_admin_test": False,      # show the ad gate to admins too (for testing)
-    # ---- Adsgram (2nd network) + rotation
-    "ads_ag_enabled": False,      # Adsgram on/off
-    "ads_ag_block": "",           # Adsgram blockId (Reward block, digits)
-    "ads_ag_postback": False,     # verify Adsgram ads server-side with the Reward URL (needs Reward URL enabled by Adsgram)
-    "ads_ag_share": 50,           # % of ads served by Adsgram, rest Monetag (rotation per user; 0 = Monetag only, 100 = Adsgram only)
-    "ads_ag_last": 0,             # time of the last Adsgram reward callback
-    "ads_pb_valued": True,        # Monetag postback verifies ONLY impression + reward_event_type=valued (click / non_valued never unlock)
-    "ads_dl_enabled": False,      # Direct-Link ads (Monetag / Adsterra) on/off
-    "ads_dl_mt": "",              # Monetag Direct Link URL (https)
-    "ads_dl_as": "",              # Adsterra Direct Link URL (https)
-    "ads_dl_strict": False,       # also require the Mini App to have been in the background ~secs (user really left to the ad page)
-    "ads_dl_secs": 15,            # user must stay this long after opening the link (server enforces min 15)
-    "ads_nofill_free": False,     # give files without an ad when EVERY network has no ad (False = never, strongest)
+    "ads_nofill_free": False,     # give files without an ad when the zone has no ad (False = never, strongest)
     # ---- Support Bot (handlers/support.py): a second bot, one forum topic per user
     "support_token": "",          # token of the Support Bot (sent by the owner in the panel)
     "support_username": "",
@@ -127,6 +122,11 @@ DEFAULTS = {
 }
 
 
+# Settings of features that were removed (the old second ad network). Deleted from MongoDB on start-up and after a restore.
+LEGACY_KEYS = ("ads_ag_enabled", "ads_ag_block", "ads_ag_postback", "ads_ag_share", "ads_ag_last",
+               "jr_chats")          # jr_chats = the removed Join Request Auto-Approver
+
+
 class SettingsCache:
     """Settings are read from memory (fast) and written through to MongoDB."""
 
@@ -136,6 +136,8 @@ class SettingsCache:
     async def load(self):
         doc = await settings_col.find_one({"_id": "main"}) or {}
         doc.pop("_id", None)
+        for k in LEGACY_KEYS:                            # settings of removed features never come back
+            doc.pop(k, None)
         self._data = {**copy.deepcopy(DEFAULTS), **doc}
 
     def get(self, key):
@@ -173,30 +175,52 @@ async def init_db():
     await pb_col.create_index("expire_at", expireAfterSeconds=0)
     await vps_col.create_index("expire_at", expireAfterSeconds=0)   # VPS usage history is kept ~13 months
     await ads_col.create_index([("uid", 1), ("status", 1)])
-    await ads_col.create_index("dl_tok", sparse=True)   # /go/<token> lookup of Direct-Link ads
     await prem_col.create_index("expire_at", expireAfterSeconds=0)   # unpaid orders clean themselves (paid ones have no expire_at)
     await prem_col.create_index([("uid", 1), ("status", 1)])
     await prem_col.create_index("paid_at")
+    await bot_users_col.create_index("chan")
+    await join_reqs_col.create_index("expire_at", expireAfterSeconds=0)   # remembered requests clean themselves
+    await bot_stats_col.create_index([("key", 1), ("day", 1)])
+    await ap_channels_col.create_index("bot.secret", sparse=True)    # postback -> which channel bot (utils/ads.py)
     await ap_posts_col.create_index([("chan", 1), ("seq", 1)])
     await ap_posts_col.create_index([("chan", 1), ("posted", 1), ("seq", 1)])
     await ap_posts_col.create_index("batch_id")
     await ap_batches_col.create_index([("status", 1), ("next_try", 1)])
     await _tag_post_links()
+    await drop_legacy()
     await settings.load()
 
 
 async def _tag_post_links():
-    """One-time (idempotent) upgrade: give the ad-gated link of every EXISTING Autoposter post its "chan",
-    so the channel's Ads / Limit setting reaches old posts too. Errors are swallowed: never block start-up."""
+    """One-time (idempotent) upgrade: give EVERY link of an existing Autoposter post its "chan", so the channel's
+    Ads / Limit setting AND the channel's own bot (utils/chanbots.py) reach old posts too.
+    Errors are swallowed: never block start-up."""
     try:
         by_chan = {}
         async for p in ap_posts_col.find({}, {"chan": 1, "ptype": 1, "vtoken": 1}):
-            gated = p.get("vtoken") if p.get("ptype") in ("pair", "batch") else p["_id"]
-            if gated:
-                by_chan.setdefault(p["chan"], set()).add(gated)
+            toks = {p["_id"]}
+            if p.get("ptype") in ("pair", "batch"):
+                toks = {p["vtoken"]} if p.get("vtoken") else set()
+                if p.get("ptype") == "pair":
+                    toks.add(p["_id"])                      # the free preview link belongs to the channel (and its bot) too
+            by_chan.setdefault(p["chan"], set()).update(toks)
         for cid, tokens in by_chan.items():
             await links_col.update_many({"_id": {"$in": list(tokens)}, "chan": {"$exists": False}},
                                         {"$set": {"chan": cid}})
+    except Exception:
+        pass
+
+
+async def drop_legacy():
+    """Remove every trace of the removed second ad network from MongoDB (idempotent, never raises)."""
+    try:
+        await settings_col.update_one({"_id": "main"}, {"$unset": {k: "" for k in LEGACY_KEYS}})
+        await settings_col.update_one({"_id": "ad_stats"}, {"$unset": {"ag_ok": "", "mt_ok": ""}})
+        await earn_col.update_many({"ag_imp": {"$exists": True}}, {"$unset": {"ag_imp": ""}})
+        await pb_col.delete_many({"kind": "ag"})
+        await usage_col.delete_many({"_id": {"$regex": "^rot:"}})
+        await ads_col.update_many({"prov": {"$exists": True}},
+                                  {"$unset": {"order": "", "prov": "", "failed_prov": "", "blocked_prov": ""}})
     except Exception:
         pass
 
@@ -350,13 +374,14 @@ async def restore_file(token: str, idx: int, new_msg_id: int, kind: str, name: s
 async def create_link(ids: list, creator: int, label: str, token: str = None, no_ads: bool = False,
                       chan: int = None) -> str:
     """no_ads=True: a free preview link - opened without the ad gate and without using the daily limit.
-    chan = Autoposter channel id: the link then follows that channel's live Ads / Limit setting."""
+    chan = Autoposter channel id: the link then follows that channel's live Ads / Limit setting and is opened by
+    that channel's own bot (when it has one)."""
     token = token or new_token()
     doc = {"_id": token, "ids": ids, "creator": creator, "label": label,
            "created": time.time(), "views": 0}
     if no_ads:
         doc["no_ads"] = True
-    if chan is not None and not no_ads:
+    if chan is not None:
         doc["chan"] = chan
     await links_col.insert_one(doc)
     return token
@@ -621,8 +646,121 @@ async def ap_get_channel(cid: int):
     return await ap_channels_col.find_one({"_id": cid})
 
 
+# ---------------------------------------------------------------- force-sub of ONE Autoposter channel
+# ap_channels.<id>.fsub    = [{"id": int, "title": str, "link": str, "req": bool}]   order = display order
+#   req=True  -> "link" is a JOIN-REQUEST invite link made by the bot: nobody can join directly, a user has to send a request
+#                (the bot only REMEMBERS the request, an admin approves it - the bot never approves anything)
+#   req=False -> "link" is a normal link (direct join)
+# ap_channels.<id>.fsub_on = bool (default True) - switch the channel's own force-sub OFF without deleting the list
+# A channel WITHOUT its own list uses the global Force-Sub of the panel (settings "fsub_channels").
+# Not part of GROUP_SHARED: every channel of a share group keeps its own force-sub.
+async def ap_fsub(cid) -> tuple:
+    """(list, on) - the channel's OWN force-sub list and its switch. ([], True) when the channel has none / is unknown."""
+    if cid is None:
+        return [], True
+    ch = await ap_channels_col.find_one({"_id": cid}, {"fsub": 1, "fsub_on": 1}) or {}
+    return list(ch.get("fsub") or []), bool(ch.get("fsub_on", True))
+
+
+async def jr_add(chat_id: int, uid: int, days: int = 30):
+    """Remember that `uid` sent a join request to `chat_id` (the request itself is left for the admin to approve)."""
+    try:
+        await join_reqs_col.update_one(
+            {"_id": f"{chat_id}:{uid}"},
+            {"$set": {"chat": chat_id, "uid": uid, "expire_at": dt.datetime.utcnow() + dt.timedelta(days=days)}},
+            upsert=True)
+    except Exception:
+        pass
+
+
+async def jr_has(chat_id: int, uid: int) -> bool:
+    return bool(await join_reqs_col.find_one({"_id": f"{chat_id}:{uid}"}, {"_id": 1}))
+
+
 async def ap_list_channels():
     return await ap_channels_col.find({}).sort("created", 1).to_list(200)
+
+
+# ---------------------------------------------------------------- one OWN BOT per Autoposter channel (utils/chanbots.py)
+# ap_channels.<id>.bot = {"token", "username", "zone" (own Monetag zone, "" = use the main zone), "sdk" (own SDK url, "" = main),
+#                         "secret" (own postback secret), "last_pb" (time of the last postback)}.
+# No "bot" field = the channel uses the MAIN bot. It is not part of GROUP_SHARED: every channel of a share group keeps its own bot.
+def chan_bot(ch) -> dict:
+    return (ch or {}).get("bot") or {}
+
+
+async def ap_set_bot(cid: int, **fields):
+    await ap_channels_col.update_one({"_id": cid}, {"$set": {f"bot.{k}": v for k, v in fields.items()}})
+
+
+async def ap_clear_bot(cid: int):
+    await ap_channels_col.update_one({"_id": cid}, {"$unset": {"bot": ""}})
+
+
+async def ap_bot_channels() -> list:
+    """Every channel that has its own bot token."""
+    return await ap_channels_col.find({"bot.token": {"$exists": True, "$ne": ""}}).to_list(500)
+
+
+async def ap_bot_secret(cid: int, renew: bool = False) -> str:
+    """The postback secret of a channel bot (created on first use)."""
+    ch = await ap_channels_col.find_one({"_id": cid}, {"bot": 1})
+    sec = chan_bot(ch).get("secret")
+    if renew or not sec:
+        sec = secrets.token_urlsafe(18)
+        await ap_set_bot(cid, secret=sec)
+    return sec
+
+
+async def ap_by_bot_secret(secret: str):
+    """Channel id whose bot owns this postback secret (None = unknown)."""
+    if not secret or len(secret) > 100:
+        return None
+    ch = await ap_channels_col.find_one({"bot.secret": secret}, {"_id": 1})
+    return ch["_id"] if ch else None
+
+
+async def bot_user_seen(cid: int, uid: int):
+    """A user started a channel bot. Kept apart from `users`, so the main bot's broadcast never tries them."""
+    try:
+        await bot_users_col.update_one({"_id": f"{cid}:{uid}"},
+                                       {"$setOnInsert": {"chan": cid, "uid": uid, "joined": time.time()}}, upsert=True)
+    except Exception:
+        pass
+
+
+async def bot_user_count(cid: int) -> int:
+    return await bot_users_col.count_documents({"chan": cid})
+
+
+def utc_day() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+
+
+async def bot_stat_inc(key, **fields):
+    """Add to today's numbers of ONE bot. key = "main" or the channel id. Day = UTC (like Monetag). Never raises."""
+    if not fields:
+        return
+    try:
+        day = utc_day()
+        await bot_stats_col.update_one({"_id": f"{key}:{day}"}, {"$inc": fields, "$setOnInsert": {"key": str(key), "day": day}},
+                                       upsert=True)
+    except Exception:
+        pass
+
+
+async def bot_stat_sum(key, days: int = 0) -> dict:
+    """Sum of a bot's numbers over the last `days` UTC days (0 = all time)."""
+    q = {"key": str(key)}
+    if days > 0:
+        first = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days - 1)).strftime("%Y-%m-%d")
+        q["day"] = {"$gte": first}
+    out: dict = {}
+    async for d in bot_stats_col.find(q):
+        for k, v in d.items():
+            if k not in ("_id", "key", "day") and isinstance(v, (int, float)):
+                out[k] = out.get(k, 0) + v
+    return out
 
 
 # Settings that are the SAME for every channel of a share group (only the timings / ON-OFF stay per channel).
@@ -644,6 +782,8 @@ async def ap_remove_channel(cid: int):
     await ap_channels_col.delete_one({"_id": cid})
     await ap_posts_col.delete_many({"chan": cid})
     await ap_batches_col.delete_many({"chan": cid})
+    await bot_users_col.delete_many({"chan": cid})
+    await bot_stats_col.delete_many({"key": str(cid)})
 
 
 async def ap_claim_slot(cid: int, key: str) -> bool:

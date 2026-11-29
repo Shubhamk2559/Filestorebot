@@ -1,5 +1,8 @@
 """utils/ads_page.py - the Telegram Mini App page (served at /ad). Static: all data comes from the signed API.
 
+One Monetag zone per BOT: the zone / SDK url baked into __BOOT__ are those of the bot that sent the button
+(main bot or the own bot of an Autoposter channel).
+
 Theme: plain light sky blue (solid + soft gradient), no neon / glow, no emojis - only the round PNG picture,
 title, text and one spinner. Only markup + CSS changed - the JS flow below is untouched (same element ids: icon, title, text, steps, spin, btn).
 """
@@ -108,8 +111,7 @@ var $ = function(id){return document.getElementById(id)};
 var sid = new URLSearchParams(location.search).get("s") || "";
 var BOOT = __BOOT__;               /* settings baked in by the server -> no init round trip before we start */
 var PRELOAD = true;                /* ask the ad SDK to fetch the ad in the background while we check things */
-var cfg = BOOT, sdkReady = false, sdkTag = null, agCtrl = null, agTag = null;
-function hasProv(p){ return (cfg.provs||[]).indexOf(p) > -1; }
+var cfg = BOOT, sdkReady = false, sdkTag = null;
 
 function sleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
 function ui(icon,title,text,o){
@@ -167,20 +169,6 @@ async function detect(){
   if(genFail>=2) why.push("dns"+genFail);
   return {offline:false,blocked:why.length>0,detail:why.join(",")};
 }
-function loadAdsgram(){
-  return new Promise(function(res,rej){
-    if(agCtrl) return res();
-    if(agTag) agTag.remove();
-    var s=document.createElement("script");
-    s.src=cfg.ag_sdk; s.async=true;
-    s.onload=function(){
-      try{ agCtrl=window.Adsgram.init({blockId:String(cfg.ag_block)}); res(); }
-      catch(e){ rej(new Error("sdk_missing")); }
-    };
-    s.onerror=function(){ rej(new Error("sdk_blocked")); };
-    agTag=s; document.head.appendChild(s);
-  });
-}
 function loadSdk(){
   return new Promise(function(res,rej){
     if(sdkTag) sdkTag.remove();
@@ -233,25 +221,6 @@ async function ensureSdk(){
   if(!cfg.zone) return false;
   try{ await loadSdk(); sdkReady=true; return true; }catch(e){ return false; }
 }
-async function ensureAdsgram(){
-  if(agCtrl) return true;
-  if(!cfg.ag_block) return false;
-  try{ await loadAdsgram(); return !!agCtrl; }catch(e){ return false; }
-}
-function ensureProv(p){ return p==="adsgram" ? ensureAdsgram() : ensureSdk(); }
-async function showAdsgram(){
-  if(!agCtrl) throw new Error("sdk_blocked");
-  try{
-    var r=await agCtrl.show();
-    if(r && r.done===false) throw new Error("adsgram_skip");
-    return r;
-  }catch(e){
-    if(e && typeof e==="object" && !(e instanceof Error) && ("error" in e || "done" in e)){
-      throw new Error(e.error ? "adsgram_error" : "adsgram_skip");
-    }
-    throw e;
-  }
-}
 function preloadAd(){
   if(!PRELOAD||!sdkReady||!cfg.zone) return;
   try{
@@ -265,42 +234,6 @@ function finalMsg(state){
   else ui("⌛","Session ended","Go back to the chat and open your file link again.");
 }
 
-async function dlFlow(a){
-  /* Direct-Link ad: open our tracking URL, stay >= secs on the ad page, come back, Verify. The SERVER clock decides. */
-  var secs=a.secs||cfg.dl_secs||15, opened=false, away=0, hidAt=0;
-  function hid(){ if(!hidAt) hidAt=Date.now(); }
-  function vis(){ if(hidAt){ away+=(Date.now()-hidAt)/1000; hidAt=0; } }
-  document.addEventListener("visibilitychange",function(){ document.hidden?hid():vis(); });
-  try{ tg.onEvent("deactivated",hid); tg.onEvent("activated",vis); }catch(e){}
-  for(;;){
-    if(!opened){
-      ui("🔗","Open the ad link","Tap the button and stay on the ad page for "+secs+" seconds. Then come back here.",{btn:"Open ad link"});
-      await waitClick();
-      var o=await api("dl_open");
-      if(!o.ok) return false;
-      try{ tg.openLink(o.url,{try_instant_view:false}); }catch(e){ window.open(o.url,"_blank"); }
-      opened=true; away=0;
-      var end=Date.now()+(secs+3)*1000;      /* +3 s grace: the browser needs a moment to open the link */
-      while(Date.now()<end){
-        ui("⏳","Stay on the ad page","Please wait "+Math.ceil((end-Date.now())/1000)+" more seconds, then come back here.",{spin:true});
-        await sleep(250);
-      }
-    }
-    ui("✅","Come back and verify","You must stay "+secs+" seconds on the ad page. Tap Verify when you are done.",{btn:"Verify"});
-    await waitClick();
-    ui("🔐","Verifying…","",{spin:true});
-    vis();
-    var v=await api("dl_verify",{away:Math.round(away)});
-    if(v.state==="ready") return true;
-    if(v.state==="early"){
-      ui("⚠️","You came back too early","The timer was reset. Open the ad link again and stay on it for "+secs+" seconds.",{btn:"Open ad link again"});
-      await waitClick(); opened=false; continue;
-    }
-    if(v.state==="not_opened"){ opened=false; continue; }
-    return false;
-  }
-}
-
 $("sup").onclick=openSupport;
 
 async function run(){
@@ -311,8 +244,7 @@ async function run(){
   /* start everything at the same time instead of one step after another */
   var initP = api("init");
   var envP  = detect();
-  var sdkP  = Promise.all([hasProv("monetag")?ensureSdk().then(function(ok){ if(ok) preloadAd(); return ok; }):true,
-                           hasProv("adsgram")?ensureAdsgram():true]);
+  var sdkP  = ensureSdk().then(function(ok){ if(ok) preloadAd(); return ok; });
 
   var st;
   try{ st=await initP; }catch(e){ ui("⚠️","Session invalid","Go back to the chat and open your file link again."); return; }
@@ -341,19 +273,11 @@ async function run(){
       finalMsg(a.state); return;
     }
 
-    if(a.prov==="mtdl"||a.prov==="asdl"){
-      var dlOk=false;
-      try{ dlOk=await dlFlow(a); }catch(e){ dlOk=false; }
-      if(dlOk){ if(await claim()) return; }
-      else await sleep(800);
-      continue;
-    }
     ui("🎬","Loading ad…","Watch the ad till the end.",{spin:true});
-    var prov=a.prov||"monetag", shown=false, reason="";
+    var shown=false, reason="";
     try{
-      if(!(await ensureProv(prov))) throw new Error("sdk_blocked");
-      if(prov==="adsgram") await showAdsgram();
-      else await window["show_"+cfg.zone]({ymid:a.ymid,requestVar:"files"});
+      if(!(await ensureSdk())) throw new Error("sdk_blocked");
+      await window["show_"+cfg.zone]({ymid:a.ymid,requestVar:"files"});
       shown=true;
     }catch(e){ reason=String((e&&e.message)||e); }
 
@@ -369,9 +293,9 @@ async function run(){
     var env2=await detect();
     if(cfg.strict && env2.blocked){
       try{await api("probe",{blocked:true,detail:env2.detail});}catch(e){}
-      sdkReady=false; agCtrl=null; showBlocked(); await waitClick(); continue;
+      sdkReady=false; showBlocked(); await waitClick(); continue;
     }
-    if(reason==="sdk_blocked"){ if(prov==="adsgram") agCtrl=null; else sdkReady=false; }
+    if(reason==="sdk_blocked"){ sdkReady=false; }
     await api("probe",{blocked:false,detail:""});
     var f=await api("fail",{reason:reason});
     if(f.state==="ready"){ if(await claim()) return; continue; }

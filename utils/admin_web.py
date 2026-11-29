@@ -187,7 +187,8 @@ def _ap_view(c, total, posted):
     q = c.get("queue_state") or {}
     return {"id": c["_id"], "title": c.get("title") or str(c["_id"]), "on": c.get("enabled", True),
             "loop": c.get("loop", True), "slots": sorted(c.get("slots", []), key=lambda s: s["t"]),
-            "total": total, "posted": posted, "cycle": q.get("cycle", 0)}
+            "total": total, "posted": posted, "cycle": q.get("cycle", 0),
+            "bot": db.chan_bot(c).get("username") or ""}       # own bot of the channel (set in the Telegram panel: Autoposter -> channel -> 🤖 Bot)
 
 
 async def op_ap(uid, b, bot):
@@ -587,7 +588,7 @@ async def api(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         return web.json_response({"error": "bad json"}, status=400)
-    user = ads.validate_init_data(str(body.get("initData", "")))
+    user = ads.validate_init_data(str(body.get("initData", "")), config.BOT_TOKEN)   # the panel opens from the MAIN bot only
     if not user:
         return web.json_response({"error": "Session expired - close the panel and open it again from the bot."}, status=401)
     if not is_admin(user["id"]):

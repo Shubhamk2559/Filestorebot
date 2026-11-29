@@ -1,20 +1,22 @@
 """
 utils/web.py - aiohttp server.
 
-  GET /ad, POST /api/ad/*, GET /monetag/postback   Monetag rewarded-ad Mini App (utils/ads.py)
+  GET /ad, POST /api/ad/*, GET /monetag/postback   Monetag rewarded-ad Mini App (utils/ads.py) - main bot + every channel bot
   GET /premium, POST /api/prem/*, POST /famgateway/webhook   Premium payment page + FamGateway webhook (utils/premium.py)
-  GET /<token>            permanent share link -> redirects to the current bot on Telegram
+  GET /<token>[?c=<chan>] permanent share link -> redirects to the current bot (or the channel's own bot) on Telegram
   GET /, /health          health checks (Koyeb / Render / Heroku / VPS)
 
 Files are never served from here: users receive them by forwarding inside Telegram.
 """
 import logging
+import re
 import time
 
 from aiohttp import web
 
 from database import db
 from utils import ads
+from utils import chanbots
 from utils import home
 from utils import premium
 
@@ -36,11 +38,19 @@ async def _valid_link(token: str):
 
 
 async def open_link(request: web.Request) -> web.StreamResponse:
-    """https://yourdomain/<token>  ->  the CURRENT bot (permanent link, survives a bot change)."""
+    """https://yourdomain/<token>  ->  the CURRENT bot (permanent link, survives a bot change).
+    https://yourdomain/<token>?c=<channel id>  ->  the own bot of that Autoposter channel (else the link's channel, else the main bot)."""
     token = request.match_info["token"]
     link = await _valid_link(token)
     if not link:
         raise web.HTTPNotFound(text="This link is invalid or has been revoked.")
+    c = request.query.get("c", "")
+    if re.fullmatch(r"-?\d{1,20}", c):             # posted in this channel: ITS bot, or the main bot when it has none
+        cb = chanbots.runtime.username(int(c))
+    else:                                         # old / worker links: the bot of the channel the link was made for
+        cb = chanbots.runtime.handoff(link)
+    if cb:
+        raise web.HTTPFound(f"https://t.me/{cb}?start={token}", headers={"Cache-Control": "no-store"})
     bot = request.app.get("bot")
     if not bot or not bot.username:
         raise web.HTTPServiceUnavailable(text="Please try again in a moment.")

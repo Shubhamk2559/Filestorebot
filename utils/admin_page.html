@@ -347,6 +347,7 @@ function drawAp(d){
   d.channels.forEach(function(c,i){
     var slots=c.slots.map(function(s){var k=esc(s.t);return '<div class="slot"><span>🕘 '+k+'</span><button class="btn sec sm" data-act="ap" data-s="slot_dec" data-c="'+c.id+'" data-v="'+k+'">−</button><em>'+s.n+'</em><button class="btn sec sm" data-act="ap" data-s="slot_inc" data-c="'+c.id+'" data-v="'+k+'">+</button><button class="btn sec sm" data-act="ap" data-s="slot_del" data-c="'+c.id+'" data-v="'+k+'" aria-label="Remove">✕</button></div>'}).join('')||'<div class="muted">No timing yet.</div>';
     h+='<section class="card glass chan"><div class="h"><b>📺 '+esc(c.title)+'</b>'+sw(c.on,'data-act="ap" data-s="on" data-c="'+c.id+'"')+'</div><div class="muted">'+N(c.posted)+' posted · '+N(c.total-c.posted)+' pending · cycle '+c.cycle+'</div>'
+     +'<div class="kv"><span>Bot</span><b>'+(c.bot?'@'+esc(c.bot):'Main bot')+'</b></div>'
      +'<div class="kv"><span>Loop (reshuffle each cycle)</span>'+sw(c.loop,'data-act="ap" data-s="loop" data-c="'+c.id+'"')+'</div><h3 style="margin:12px 0 4px">Timings (IST)</h3>'+slots
      +'<div class="row2" style="align-items:center"><input type="text" id="sl'+i+'" placeholder="HH:MM  posts  e.g. 09:00 2"><button class="btn sm" data-act="ap" data-s="slot_add" data-c="'+c.id+'" data-i="'+i+'">Add</button></div>'
      +'<button class="btn sec" data-act="ap" data-s="reshuffle" data-c="'+c.id+'">🔀 Reshuffle queue</button></section>';

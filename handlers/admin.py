@@ -838,7 +838,7 @@ async def a_resetyes(update, context, args):
     await show(update, "✅ SETTINGS RESET.", K.back("settings"))
 
 
-# ===================================================================== ads (Monetag + Adsgram Mini App)
+# ===================================================================== ads (Monetag Mini App) - MAIN bot; channel bots: Autoposter -> channel -> 🤖 Bot
 
 @action("ads")
 async def a_ads(update, context, args):
@@ -846,54 +846,13 @@ async def a_ads(update, context, args):
     a = args[0] if args else ""
 
     if a == "t":
-        if not S.get("ads_enabled") and not ads.providers():
-            msg = "⚠️ SET THE MONETAG ZONE ID OR THE ADSGRAM BLOCK ID FIRST."
+        if not S.get("ads_enabled") and not ads.zone() and not await db.ap_channels_col.count_documents(
+                {"bot.zone": {"$exists": True, "$ne": ""}}):
+            msg = "⚠️ SET THE MONETAG ZONE ID FIRST (MAIN OR A CHANNEL BOT'S)."
         else:
             await S.set("ads_enabled", not S.get("ads_enabled"))
-    elif a == "agt":
-        if not S.get("ads_ag_enabled") and not ads.ag_block():
-            msg = "⚠️ SET THE ADSGRAM BLOCK ID FIRST."
-        else:
-            await S.set("ads_ag_enabled", not S.get("ads_ag_enabled"))
-    elif a == "agpb":
-        await S.set("ads_ag_postback", not S.get("ads_ag_postback"))
     elif a == "nf":
         await S.set("ads_nofill_free", not S.get("ads_nofill_free"))
-    elif a == "mix":                                         # cycle the Adsgram share: 50 -> 70 -> 30 -> 100 -> 0 -> 50
-        steps = [50, 70, 30, 100, 0]
-        cur = ads.ag_share()
-        await S.set("ads_ag_share", steps[(steps.index(cur) + 1) % len(steps)] if cur in steps else 50)
-    elif a == "agb":
-        await ask(update, context, "ads_ag_block",
-                  head("🧩", "Adsgram Block ID", f"NOW ▸ <code>{esc(ads.ag_block()) or 'NOT SET'}</code>\n\n"
-                                                 "SEND YOUR ADSGRAM <b>REWARD BLOCK ID</b> (DIGITS, E.G. <code>12345</code>)."))
-        return
-    elif a == "agurl":
-        await show_ag_url(update)
-        return
-    elif a == "dlt":                                         # Direct-Link ads on/off
-        if not S.get("ads_dl_enabled") and not (ads.dl_url("mtdl") or ads.dl_url("asdl")):
-            msg = "⚠️ SET THE MONETAG OR ADSTERRA DIRECT LINK FIRST."
-        else:
-            await S.set("ads_dl_enabled", not S.get("ads_dl_enabled"))
-    elif a == "dlm":
-        await ask(update, context, "ads_dl_mt",
-                  head("🅼", "Monetag Direct Link", f"NOW ▸ <code>{esc(ads.dl_url('mtdl')) or 'NOT SET'}</code>\n\n"
-                                                    "SEND YOUR MONETAG <b>DIRECT LINK</b> (https://...). SEND <code>-</code> TO REMOVE IT."))
-        return
-    elif a == "dla":
-        await ask(update, context, "ads_dl_as",
-                  head("🅰", "Adsterra Direct Link", f"NOW ▸ <code>{esc(ads.dl_url('asdl')) or 'NOT SET'}</code>\n\n"
-                                                     "SEND YOUR ADSTERRA <b>DIRECT LINK</b> (https://...). SEND <code>-</code> TO REMOVE IT."))
-        return
-    elif a == "pbv":
-        await S.set("ads_pb_valued", not S.get("ads_pb_valued"))
-    elif a == "dlx":
-        await S.set("ads_dl_strict", not S.get("ads_dl_strict"))
-    elif a == "dls":                                         # wait time: 15 -> 20 -> 30 -> 15 (15 = hard minimum)
-        steps = [15, 20, 30]
-        cur = ads.dl_secs()
-        await S.set("ads_dl_secs", steps[(steps.index(cur) + 1) % len(steps)] if cur in steps else 15)
     elif a == "pb":
         await S.set("ads_postback", not S.get("ads_postback"))
     elif a == "ab":
@@ -903,7 +862,7 @@ async def a_ads(update, context, args):
     elif a == "newsec":
         await S.set("ads_secret", "")
         await ads.ensure_secret()
-        await show_postback(update, "🔑 NEW SECRET CREATED. PASTE THE NEW URLS IN MONETAG AND ADSGRAM (📡 ADSGRAM URL).")
+        await show_postback(update, "🔑 NEW SECRET CREATED. PASTE THE NEW URL IN MONETAG.")
         return
     elif a == "pburl":
         await show_postback(update)
@@ -926,16 +885,8 @@ async def a_ads(update, context, args):
     warns = []
     if not ads.mini_app_ready():
         warns.append("BASE_URL MUST BE A PUBLIC HTTPS URL.")
-    if not ads.zone() and not ads.providers():
-        warns.append("NO AD NETWORK IS SET (ZONE ID / ADSGRAM BLOCK / DIRECT LINK).")
-    if S.get("ads_ag_enabled") and not ads.ag_block():
-        warns.append("ADSGRAM BLOCK ID IS NOT SET.")
-    if on and S.get("ads_ag_enabled") and S.get("ads_ag_postback") and not S.get("ads_ag_last"):
-        warns.append("NO ADSGRAM REWARD YET. PASTE THE REWARD URL IN ADSGRAM.")
-    if on and S.get("ads_ag_enabled") and not S.get("ads_ag_postback"):
-        warns.append("ADSGRAM SERVER VERIFY IS OFF. TURN IT ON AS SOON AS ADSGRAM ENABLES THE REWARD URL.")
-    if S.get("ads_dl_enabled") and not (ads.dl_url("mtdl") or ads.dl_url("asdl")):
-        warns.append("DIRECT LINK ADS ARE ON BUT NO DIRECT LINK IS SET.")
+    if not ads.zone():
+        warns.append("MONETAG ZONE ID IS NOT SET.")
     if S.get("ads_nofill_free"):
         warns.append("FREE FILES ON NO-FILL ARE ON (USERS CAN SKIP ADS WHEN NO AD LOADS). TURN OFF FOR STRICT MODE.")
     if on and S.get("ads_postback") and not S.get("ads_last_postback"):
@@ -947,18 +898,12 @@ async def a_ads(update, context, args):
         return onoff(S.get(key))
 
     await show(update,
-               note(msg) + head("📺", "Ads", "SELECT AN OPTION TO MANAGE ADS.")
+               note(msg) + head("📺", "Ads (Main Bot)", "THIS IS THE MAIN BOT'S ZONE. EACH AUTOPOSTER CHANNEL CAN HAVE ITS OWN BOT WITH ITS OWN ZONE: 🤖 CHANNEL BOTS.")
                + "".join(f"\n⚠️ {w}" for w in warns),
                kb([[ub("🔕 Turn OFF" if on else "🔔 Turn ON", "adm:ads:t")]]
-                  + grid([(f"🅰️ Adsgram: {st('ads_ag_enabled')}", "adm:ads:agt"), ("🧩 Adsgram Block", "adm:ads:agb"),
-                          (f"🔁 Mix: M{100 - ads.ag_share()}/A{ads.ag_share()}", "adm:ads:mix"),
-                          (f"🛰 AG Verify: {st('ads_ag_postback')}", "adm:ads:agpb"),
-                          (f"🎁 No-fill free: {st('ads_nofill_free')}", "adm:ads:nf"), ("📡 Adsgram URL", "adm:ads:agurl")])
-                  + grid([(f"🔗 Direct Link: {st('ads_dl_enabled')}", "adm:ads:dlt"), (f"⏱ Wait: {ads.dl_secs()}s", "adm:ads:dls"),
-                          ("🅼 Monetag DL", "adm:ads:dlm"), ("🅰 Adsterra DL", "adm:ads:dla"),
-                          (f"🚪 Strict away: {st('ads_dl_strict')}", "adm:ads:dlx")])
+                  + grid([(f"🎁 No-fill free: {st('ads_nofill_free')}", "adm:ads:nf"), ("🤖 Channel Bots", "adm:apbots")])
                   + grid([("✏️ Zone ID", "adm:ads:zone"), ("🔗 SDK URL", "adm:ads:sdk"),
-                          (f"🛰 Verify: {st('ads_postback')}", "adm:ads:pb"), (f"💎 Valued only: {st('ads_pb_valued')}", "adm:ads:pbv"),
+                          (f"🛰 Verify: {st('ads_postback')}", "adm:ads:pb"),
                           (f"🛡 AdBlock: {st('ads_block_adblock')}", "adm:ads:ab"),
                           (f"🧪 Test: {st('ads_admin_test')}", "adm:ads:tst"), ("🔑 New Secret", "adm:ads:newsec"),
                           ("📡 Postback URL", "adm:ads:pburl"), ("📈 Ad Stats", "adm:ads:stat")]),
@@ -975,19 +920,6 @@ async def show_postback(update, msg: str = ""):
                kb(grid([("🔑 New Secret", "adm:ads:newsec"), ("🔙 Back", "adm:ads")])))
 
 
-async def show_ag_url(update, msg: str = ""):
-    await show(update,
-               note(msg) + head("📡", "Adsgram Setup",
-                                "1) partner.adsgram.ai → CREATE PLATFORM (TELEGRAM MINI-APP):\n"
-                                f"WEB APP URL ▸ <code>{esc(config.BASE_URL or 'BASE_URL NOT SET')}</code>\n"
-                                "BOT ID ▸ THE ID OF THIS BOT (BOTFATHER → /mybots → API TOKEN, NUMBER BEFORE THE :)\n\n"
-                                "2) CREATE A <b>REWARD</b> BLOCK AND PASTE THIS AS <b>REWARD URL</b>:\n"
-                                f"<code>{esc(await ads.ag_reward_url())}</code>\n\n"
-                                "3) SEND THE BLOCK ID WITH 🧩 ADSGRAM BLOCK, THEN TURN 🅰️ ADSGRAM ON.\n\n"
-                                "REWARD URL IS OPTIONAL FOR SMALL APPS: ASK @adsgram_supportbot TO ENABLE IT, THEN TURN 🛰 AG VERIFY ON."),
-               kb(grid([("🔑 New Secret", "adm:ads:newsec"), ("🔙 Back", "adm:ads")])))
-
-
 async def show_ads_stats(update):
     st = await ads.get_stats()
     await show(update,
@@ -995,35 +927,10 @@ async def show_ads_stats(update):
                     f"✅ VERIFIED ▸ <b>{st.get('verified', 0)}</b>\n"
                     f"🎁 FREE FILES ▸ <b>{st.get('fallback', 0)}</b>\n"
                     f"🚫 BLOCKED ▸ <b>{st.get('blocked', 0)}</b>\n"
-                    f"🅼 MONETAG ADS ▸ <b>{st.get('mt_ok', 0)}</b> · 🅰️ ADSGRAM ADS ▸ <b>{st.get('ag_ok', 0)}</b>\n"
-                    f"🔗 MONETAG DIRECT ▸ <b>{st.get('mtdl_ok', 0)}</b> · 🔗 ADSTERRA DIRECT ▸ <b>{st.get('asdl_ok', 0)}</b>\n\n"
-                    f"🛰 LAST POSTBACK ▸ <b>{ago(S.get('ads_last_postback'))}</b>\n"
-                    f"🛰 LAST ADSGRAM REWARD ▸ <b>{ago(S.get('ads_ag_last'))}</b>\n"
+                    "<i>MAIN + CHANNEL BOTS TOGETHER. PER BOT: AUTOPOSTER ▸ CHANNEL ▸ 🤖 BOT ▸ 📈 AD STATS.</i>\n\n"
+                    f"🛰 LAST POSTBACK (MAIN) ▸ <b>{ago(S.get('ads_last_postback'))}</b>\n"
                     f"🔁 NO-FILL TRIES ▸ <b>{S.get('ads_tries')}</b> (MAX {ads.FALLBACK_DAILY} / USER / DAY)"),
                kb(grid([("🔄 Refresh", "adm:ads:stat"), ("🔙 Back", "adm:ads")])))
-
-
-async def _save_dl(update, context, key: str, label: str):
-    u = (update.effective_message.text or "").strip()
-    if u == "-":
-        await S.set(key, "")
-        await done(update, context, f"✅ {label} DIRECT LINK REMOVED", "ads")
-        return
-    if not re.fullmatch(r"https://[^\s'\"<>]+", u):
-        await warn(update, "SEND THE DIRECT LINK STARTING WITH <code>https://</code> (OR <code>-</code> TO REMOVE).")
-        return
-    await S.set(key, u)
-    await done(update, context, f"✅ {label} DIRECT LINK SAVED", "ads")
-
-
-@state("ads_dl_mt")
-async def st_ads_dl_mt(update, context):
-    await _save_dl(update, context, "ads_dl_mt", "MONETAG")
-
-
-@state("ads_dl_as")
-async def st_ads_dl_as(update, context):
-    await _save_dl(update, context, "ads_dl_as", "ADSTERRA")
 
 
 @state("ads_zone")
@@ -1034,16 +941,6 @@ async def st_ads_zone(update, context):
         return
     await S.set("ads_zone", z)
     await done(update, context, f"✅ ZONE ID SAVED ▸ <code>{z}</code>", "ads")
-
-
-@state("ads_ag_block")
-async def st_ads_ag_block(update, context):
-    b = (update.effective_message.text or "").strip()
-    if not re.fullmatch(r"(int-)?\d{1,12}", b):
-        await warn(update, "SEND THE BLOCK ID LIKE <code>12345</code> (REWARD BLOCK).")
-        return
-    await S.set("ads_ag_block", b)
-    await done(update, context, f"✅ ADSGRAM BLOCK ID SAVED ▸ <code>{b}</code>", "ads")
 
 
 @state("ads_sdk")

@@ -78,6 +78,13 @@ async def call(fn, *args, **kwargs):
 
 
 _last_notice: dict = {}
+MAIN = {"bot": None}      # the main bot (set in main.py). Channel bots (utils/chanbots.py) never talk to the owner / check force-sub themselves
+
+
+def main_bot(bot=None):
+    """The main bot when it is known, else `bot`. The owner started ONLY the main bot, and only the main bot is admin in the
+    force-sub channels - so owner notices and membership checks always go through it, whichever bot a user is talking to."""
+    return MAIN["bot"] or bot
 
 
 async def notify_owner(bot, key: str, text: str, every: int = 3600):
@@ -87,7 +94,7 @@ async def notify_owner(bot, key: str, text: str, every: int = 3600):
         return
     _last_notice[key] = now
     try:
-        await bot.send_message(config.OWNER_ID, text)
+        await main_bot(bot).send_message(config.OWNER_ID, text)
     except TelegramError:
         pass
 

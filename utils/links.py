@@ -7,6 +7,10 @@ BOT_TOKEN: all old and new links keep working.
 Without WORKER_URL but with BASE_URL (https), links are  <BASE_URL>/<token>  and the bot's own web server
 redirects them to the current bot (no Cloudflare needed; same permanence after a bot change).
 Otherwise the plain t.me link is used.
+
+A channel that has its OWN bot (utils/chanbots.py) gets  <BASE_URL>/<token>?c=<channel id>  - the web server redirects it to
+THAT channel's bot (and to the main bot again if the channel bot is disconnected). Without a public BASE_URL the
+plain t.me link of the channel bot is used.
 """
 import asyncio
 import logging
@@ -14,11 +18,21 @@ import logging
 import aiohttp
 
 import config
+from utils import chanbots
 
 log = logging.getLogger(__name__)
 
 
-def share_link(bot_username: str, token: str) -> str:
+def share_link(bot_username: str, token: str, chan=None) -> str:
+    """chan = Autoposter channel id the link is posted in: when that channel has its own (running) bot, the link opens it."""
+    if chan is not None:
+        cb = chanbots.runtime.username(chan)
+        if cb:
+            if config.BASE_URL.startswith("https://"):
+                return f"{config.BASE_URL}/{token}?c={chan}"
+            return f"https://t.me/{cb}?start={token}"
+        if config.BASE_URL.startswith("https://") and not config.WORKER_URL:
+            return f"{config.BASE_URL}/{token}?c={chan}"      # no bot of its own: the main bot (even if the link was made in another channel)
     if config.WORKER_URL:
         return f"{config.WORKER_URL}/{token}"
     if config.BASE_URL.startswith("https://"):   # own domain: https://yourdomain/<token> -> redirects to the CURRENT bot

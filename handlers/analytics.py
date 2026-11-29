@@ -6,6 +6,7 @@ Earnings screens of the admin panel (owner only).
       summary         Today / 7 days / 30 days / All time earned + eCPM
       📅 Daily        last 14 days        🗓 Monthly   last 12 months
       🏆 Top Links    most opened links   📊 Traffic   views, ads, clicks, users ...
+      🤖 By Bot       the main bot and every Autoposter channel's own bot, each with its own earnings
 
 Where the numbers come from
   * earnings, ads shown, clicks   Monetag postback (estimated_price) - counted per day from the moment
@@ -111,7 +112,7 @@ def _range(n: int):
 # ------------------------------------------------------------------ screens
 def _kb(active: str = ""):
     return kb(grid([("📅 Daily", "adm:an:d"), ("🗓 Monthly", "adm:an:m"),
-                    ("🏆 Top Links", "adm:an:t"), ("📊 Traffic", "adm:an:x"),
+                    ("🏆 Top Links", "adm:an:t"), ("📊 Traffic", "adm:an:x"), ("🤖 By Bot", "adm:an:b"),
                     ("🔄 Refresh", f"adm:an:{active}" if active else "adm:an"), ("📺 Ads", "adm:ads")]),
               ub("🔙 Back", "adm:monet"))
 
@@ -128,6 +129,8 @@ async def a_an(update, context, args):
         await _top(update)
     elif view == "x":
         await _traffic(update)
+    elif view == "b":
+        await _by_bot(update, context)
     else:
         await _summary(update)
 
@@ -148,7 +151,8 @@ async def _summary(update):
             ["ALL TIME", _m(tot_rev)]]
 
     note = ""
-    if not ads.providers() or not ads.mini_app_ready():
+    if not (ads.zone() or await db.ap_channels_col.count_documents({"bot.zone": {"$exists": True, "$ne": ""}})) \
+            or not ads.mini_app_ready():
         note = "\n⚠️ ADS ARE NOT SET UP YET."
     elif tot_imp and not tot_rev:
         note = "\n⚠️ MONETAG SENDS NO PRICE. CHECK THE POSTBACK URL IN 📺 ADS."
@@ -161,7 +165,7 @@ async def _summary(update):
         + _table(rows, [10, 10]) +
         f"🎯 eCPM ▸ <b>{ecpm}</b> · PER VIEW ▸ <b>{per_view}</b>\n"
         "<i>MONETAG ESTIMATE · DAYS CHANGE AT 12:00 UTC (5:30 AM IST), LIKE MONETAG.</i>"
-        + ("\n<i>ADSGRAM EARNINGS: SEE partner.adsgram.ai (NOT INCLUDED ABOVE).</i>" if ads.ag_ready() else "") + note,
+        "\n<i>ALL BOTS TOGETHER (MAIN + CHANNEL BOTS). 🤖 BY BOT SHOWS EACH ONE.</i>" + note,
         _kb(),
     )
 
@@ -202,6 +206,24 @@ async def _traffic(update):
             row("LINKS", lambda c: _sum_map(links30, c), n_links),
             row("FILES", lambda c: _sum_map(files30, c), n_files)]
     await show(update, "📊 <b>TRAFFIC</b>\n\n" + _table(rows, [9, 7, 6, 6, 6]), _kb("x"))
+
+
+async def _by_bot(update, context):
+    """Earnings of every bot on its own: the main bot and each Autoposter channel's own bot (last 30 UTC days)."""
+    rows = [["BOT", "EARNED", "ADS", "VIEWS", "USERS"]]
+    m = await db.bot_stat_sum("main", 30)
+    rows.append(["MAIN", _m(m.get("rev")), _n(m.get("imp")), _n(m.get("views")), _n(await db.users_col.count_documents({}))])
+    total = float(m.get("rev", 0) or 0)
+    for ch in await db.ap_bot_channels():
+        c = await db.bot_stat_sum(ch["_id"], 30)
+        total += float(c.get("rev", 0) or 0)
+        name = "@" + (db.chan_bot(ch).get("username") or "?")
+        rows.append([name[:12], _m(c.get("rev")), _n(c.get("imp")), _n(c.get("views")),
+                     _n(await db.bot_user_count(ch["_id"]))])
+    await show(update,
+               "🤖 <b>EARNINGS BY BOT (30 DAYS)</b>\n\n" + _table(rows, [13, 8, 7, 7, 7]) +
+               f"TOTAL ▸ <b>{_m(total)}</b>\n<i>EACH BOT USES ITS OWN MONETAG ZONE. A CHANNEL BOT WITHOUT A ZONE COUNTS UNDER MAIN. "
+               "UTC DAYS.</i>", _kb("b"))
 
 
 async def _daily(update):

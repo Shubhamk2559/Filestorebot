@@ -7,7 +7,8 @@ Autoposter engine (no UI here - the panel lives in handlers/autoposter.py).
   group_posts               caption file = thumbnail, captionless files below it = the post's files
   group_pairs               "Duo Reel" type: image 1, video 1, image 2, video 2 ... -> one post per pair
   create_posts              copy everything into the Database Channel (with backup codes), make links + post records
-  send_post                 publish one post (thumbnail + caption + "Get Files" button) to a channel / group
+  send_post                 publish one post (thumbnail + caption + "Get Files" button) to a channel / group.
+                            The button opens the channel's OWN bot when it has one (utils/chanbots.py), else the main bot.
   ensure_queue              shuffled queue: every post once per cycle in random order (loop = reshuffle each cycle,
                             one pass = pause when every post is posted); new posts are mixed into the running cycle
   next_slot                 next upcoming timing (for the Queue screen)
@@ -278,7 +279,7 @@ async def create_posts(bot, items: list, cid: int, by: int, status_chat: int, st
             plain = img["cap"].strip() or vid["cap"].strip()
             title = re.sub(r"\s+", " ", plain).strip()[:40] or "Duo Reel"
             preview_url, image_url = await PV.make_preview_url(channel["id"], img_id, title)   # imgbb -> Telegraph (None = off / failed)
-            await db.create_link([img_id], by, title + " (preview)", token=token, no_ads=True)
+            await db.create_link([img_id], by, title + " (preview)", token=token, no_ads=True, chan=cid)
             await db.create_link([vid_id], by, title + " (video)", token=vtoken, chan=cid)
             seq += 1
             await db.ap_add_post(cid, token, None, seq, title, cap_html, "photo", 2, by,
@@ -327,7 +328,7 @@ async def send_post(bot, chat_id: int, post: dict, mark: bool = True):
     else:
         thumb = await db.thumb_msg_id(db.make_code(post["thumb_token"], 0))
         btn = (ch.get("btn") or "").strip() or DEFAULT_BTN
-        kb = SUP.attach_post(M([[B(btn, url=share_link(bot.username, post["_id"]))]]), post["_id"])
+        kb = SUP.attach_post(M([[B(btn, url=share_link(bot.username, post["_id"], chat_id))]]), post["_id"])   # the CHANNEL's bot opens it
     if not thumb:
         return ("fixed thumbnail not set (Caption & Button -> Fixed Thumbnail)" if post.get("ptype") == "pair"
                 else "thumbnail not found in the Database Channel")
@@ -373,7 +374,7 @@ async def _send_batch(bot, chat_id: int, channel: dict, post: dict):
         number = int(ch.get("post_no") or 0) + 1
         cap = render_caption(ch.get("cap_tpl"), post["cap"])
         if tags_on:
-            video = share_link(bot.username, post["vtoken"]) if post.get("vtoken") else ""
+            video = share_link(bot.username, post["vtoken"], chat_id) if post.get("vtoken") else ""
             cap = BT.apply_tags(cap, post.get("tg_url") or "", video, number)
         try:
             await call(bot.copy_message, chat_id, channel["id"], thumb, caption=_fit(cap), parse_mode=ParseMode.HTML,
@@ -396,9 +397,9 @@ async def _pair_media(bot, ch: dict, post: dict):
     # in the Database Channel behind that link, so the Preview button never dies.
     img_url = post.get("preview_url")
     if not img_url or not await PV.alive(img_url, post.get("image_url")):
-        img_url = share_link(bot.username, post["_id"])
+        img_url = share_link(bot.username, post["_id"], ch.get("_id"))
     kb = SUP.attach_post(M([[B(b_img, url=img_url),
-                             B(b_vid, url=share_link(bot.username, post["vtoken"]))]]), post["vtoken"])
+                             B(b_vid, url=share_link(bot.username, post["vtoken"], ch.get("_id")))]]), post["vtoken"])
     return thumb, kb
 
 

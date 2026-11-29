@@ -55,7 +55,8 @@ Put your own reverse proxy (nginx/Caddy, `proxy_buffering off`) in front of port
 - **My Links** - list, view views/count, **Revoke** any link (owner sees all links).
 - **Database Channel** - forward a message from it / send ID / @username; bot verifies admin rights.
 - **Force-Sub** - add/remove channels (public or private), reorder with up/down, enable/disable.
-- **Join Requests** (Settings) - add any channel or group; per chat only **ON / OFF**. While ON the bot approves every join request silently (no message, no DM). Bot needs admin + *Invite Users*, and the chat's invite link must use *Request admin approval*.
+- **Per-channel Force-Sub** (Autoposter -> channel -> 🔔 Force-Sub) - every Autoposter channel has its OWN force-sub channels. Make the bot **admin** (with *Invite Users*) in each one: it creates a **join-request invite link**, so nobody can join directly. A user who sends the request passes the gate; the bot only remembers the request and **never approves it** (the channel admin does). Per channel: add / remove / reorder, 🔒 request or 🔓 direct link, new link, paste your own link, ON / OFF. A channel without its own list uses the global Force-Sub above.
+- The old *Join Requests* auto-approver has been removed.
 - **Start Image / Caption** - photo + HTML text; placeholders `{first_name}`, `{mention}`.
 - **Join Buttons** - channel buttons are automatic; add custom ones as `Text - URL` (`|` for same row).
 - **Auto-Delete** - Off / 5 / 10 / 30 min (survives restarts). **Protect Content** - blocks forwarding/saving.
@@ -162,24 +163,36 @@ Offline UI test (no Telegram / MongoDB needed): `python3 tests/test_ui.py`
 
 ---
 
-## Ads rotation: Monetag + Adsgram
+## Ads (Monetag) + one OWN bot per Autoposter channel
 
-Panel → Monetization → Ads has these extra buttons:
+Adsgram is **removed completely** (code, panel buttons, settings, stats; old Adsgram data is deleted from MongoDB on start-up).
+Ads are Monetag only. Panel -> Monetization -> Ads is the **main bot's** zone. Buttons: 🎁 No-fill free (OFF = no ad, no files),
+✏️ Zone ID, 🔗 SDK URL, 🛰 Verify, 🛡 AdBlock, 🧪 Test, 🔑 New Secret, 📡 Postback URL, 📈 Ad Stats, 🤖 Channel Bots.
+
+### Own bot per channel
+Autoposter -> channel -> **🤖 Own Bot** (owner only), or Monetization -> Ads -> 🤖 Channel Bots:
 
 | Button | What it does |
 |---|---|
-| 🅰️ Adsgram ON/OFF | turns the 2nd network on (needs the Block ID first) |
-| 🧩 Adsgram Block | your Adsgram **Reward** block id (digits) |
-| 🔁 Mix | share of ads served by Adsgram: M50/A50 → M30/A70 → M70/A30 → A100 → M100 (tap to cycle) |
-| 🛰 AG Verify | server-to-server check with Adsgram's Reward URL (strongest, turn on once Adsgram enables it) |
-| 🎁 No-fill free | OFF = no ad, no files (strict). ON = old behaviour (files after repeated no-fill) |
-| 📡 Adsgram URL | step by step setup + the Reward URL to paste in Adsgram |
+| 🔑 Connect Bot / Change Token | send the token of a NEW bot made in @BotFather (your message is deleted at once) |
+| ✏️ Zone ID | this bot's own Monetag SDK zone id (`-` = use the main zone) |
+| 📡 Postback URL | this bot's own Postback URL (own secret) - paste it in the Monetag zone of this bot |
+| 🔗 SDK URL | optional own SDK script URL |
+| 🛰 Verify | server verification for this bot's zone |
+| 📈 Ad Stats | this bot's earnings, ads, views, users |
+| 🔌 Disconnect | the channel uses the main bot again |
 
-How the rotation works: every user has his own counter, so ONE user sees the networks in turn (a 2-ad gate = one Monetag + one Adsgram at 50 %).
-The server picks the network for each attempt. If a network has no ad or is blocked, the same ad is served by the other network.
-Adsgram earnings are in the Adsgram dashboard (partner.adsgram.ai); Monetag earnings stay in 📈 Earnings.
+What happens
+* Every post of the channel (old posts too) opens **that channel's bot**: the post link is `https://<domain>/<token>?c=<channel>` and redirects
+  to the channel bot. Without a token the channel keeps using the **main bot**, nothing changes for it.
+* The channel bot runs the whole flow itself: /start -> force-sub -> daily limit -> Monetag ad (its own zone) -> files sent by **that bot**.
+* The Mini App is checked with the token of the bot that sent the button, and a postback only confirms sessions of its own zone owner.
+* **Add the channel bot as admin of the Database Channel** (it copies the files from there). The panel checks this and tells you.
+  It does NOT need to be admin of the Autoposter channel (the main bot still posts) or of the force-sub channels (the main bot checks membership).
+* Channel without its own zone -> it uses the main zone and the main postback. 📈 Earnings -> 🤖 By Bot shows every bot's earnings.
+* A bot token can be used by one channel only (and not the main / Support token).
 
-Tests: `python tests/test_ads_rotation.py`
+Tests: `python tests/test_chanbots.py`
 
 ## Premium plans (FamGateway / FamPay UPI)
 Users buy Premium inside Telegram on **our own payment page** (`/premium`, same look as the landing + ad pages) and then open
@@ -193,24 +206,3 @@ Test: add a `₹1` plan, buy it yourself, check 📈 Sales. If a payment is not 
 Logos: built-in simple marks are used; for the official ones copy `phonepe.png gpay.png paytm.png bhim.png cred.png fampay.png amazonpay.png upi.png`
 into `static/logos/` (also .svg / .webp) - picked up automatically.
 Tests: `python3 tests/test_premium.py`
-
-## Direct-Link ads (Monetag / Adsterra) - 15 second rule
-
-Panel -> Monetization -> Ads:
-1. `🅼 Monetag DL` / `🅰 Adsterra DL` -> send your Direct Link (https://...).
-2. `🔗 Direct Link: ON`. `⏱ Wait` = 15 / 20 / 30 s (15 is the hard minimum, enforced on the server).
-
-Flow: Mini App -> "Open ad link" -> our `/go/<token>` stamps the click time (server clock) and redirects to the
-direct link -> user stays >= 15 s -> comes back -> "Verify" -> server checks `now - click >= 15 s` -> files.
-
-Early return resets the timer. Optional "Strict away" also needs the Mini App to have been in the background.
-Limit: direct links send no callback, so the bot proves "link opened + 15 s passed", not "user watched the ad page".
-Tests: `python tests/test_ads_directlink.py`
-
-## Monetag postback hardening
-* ymid = session id + attempt number (`<24 hex><2 hex>`): a postback of an older attempt can never confirm a newer one.
-* Panel -> Ads -> `💎 Valued only` (default ON): only `event_type=impression` + `reward_event_type=valued` unlocks files.
-  `click` and `non_valued` are counted in analytics but never unlock. Turn OFF only for debugging.
-* Only a Monetag attempt can be confirmed by the Monetag postback, and only for the same `telegram_id`.
-* 20 wrong-secret postbacks / 5 min / IP -> 429.
-Tests: `python tests/test_ads_postback.py`

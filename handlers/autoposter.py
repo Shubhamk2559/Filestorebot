@@ -11,6 +11,10 @@ Autoposter screens of the admin panel (registered into handlers.admin's ACTIONS 
       🗂 QUEUE        order of the posts          🔀 RESHUFFLE   new random order
       🔁 MODE         loop / one pass             ⏸ / ▶️         turn the channel OFF / ON
       🔗 SHARE WITH   channels share ONE pool of posts (own timings; caption / button / thumbnail / ads / limit / mode are common)
+      🔔 FORCE-SUB    this channel's OWN force-sub channels (bot = admin there, join-request invite links, no direct join).
+                      No own list = the global Force-Sub of the panel is used.
+      🤖 OWN BOT      (owner) the channel's OWN bot: token, Monetag zone id, SDK url, Postback URL, ad stats. Every post of the
+                      channel opens that bot. No token = the channel uses the main bot.
 
 Style: same as the Admin Control Panel - CAPS bold header, one short line, CAPS buttons in a 2-column grid.
 Details (timings, counts, order) live only on the screen that owns them.
@@ -21,18 +25,23 @@ import re
 import time
 
 from telegram import InlineKeyboardMarkup as M
+from telegram.constants import ParseMode
+from telegram.error import TelegramError
 
+import config
 from database import db
 from database.db import settings as S
 from handlers.admin import PAGE, action, ask, ask_chat, resolve_channel, show, state
 from handlers.upload import media_info
+from utils import ads
 from utils import autoposter as AP
 from utils import batch as BT
+from utils import chanbots as CB
 from utils import zipvault as ZV
 from utils import keyboards as K
-from utils.keyboards import nm, pager, ub as U
-from utils.ui import ago, hl, styled
-from utils.helpers import drop_channel_msgs
+from utils.keyboards import grid, kb, nm, pager, ub as U
+from utils.ui import ago, esc, head, hl, note as _note, onoff, styled
+from utils.helpers import drop_channel_msgs, is_owner, owner_only
 from utils.links import share_link
 from utils.mtproto import mtproto
 
@@ -68,7 +77,7 @@ async def _job(coro, bot, chat_id):
 async def a_ap(update, context, args):
     chans = await db.ap_list_channels()
     rows = [[nm(f"📺 {c['title'][:30]}", f"adm:apc:{c['_id']}")] for c in chans]   # channel names keep their own font
-    rows.append([U("➕ Add Channel", "adm:apadd")])
+    rows.append([U("➕ Add Channel", "adm:apadd"), U("🤖 Channel Bots", "adm:apbots")])
     rows.append([U("🔙 Back", "adm:home")])
     await show(update,
                "📅 <b>AUTOPOSTER</b>\n\n"
@@ -107,8 +116,14 @@ async def show_channel(update, cid: int, note: str = ""):
     if ch.get("group"):
         names = [html.escape(m["title"][:20]) for m in await db.ap_group_members(ch["group"])]
         grp = f"🔗 SHARED POOL WITH ▸ <b>{', '.join(n for n in names if n != html.escape(ch['title'][:20])) or '—'}</b>\n"
+    cb = db.chan_bot(ch)
+    botline = (f"🤖 BOT ▸ <b>@{html.escape(cb['username'])}</b>{'' if CB.runtime.running(cid) else ' (NOT RUNNING)'}\n"
+               if cb.get("token") and cb.get("username") else "🤖 BOT ▸ <b>MAIN BOT</b>\n")
+    fs_own, fs_on = await db.ap_fsub(cid)
+    fsline = (f"🔔 FORCE-SUB ▸ <b>OWN · {len(fs_own)} CHANNEL(S) · {onoff(fs_on)}</b>\n" if fs_own
+              else "🔔 FORCE-SUB ▸ <b>GLOBAL</b>\n")
     await show(update,
-               f"{note}📺 <b>{html.escape(ch['title'])}</b>\n\n{grp}"
+               f"{note}📺 <b>{html.escape(ch['title'])}</b>\n\n{grp}{botline}{fsline}"
                f"📺 ADS BEFORE FILE ▸ <b>{ads_n}</b>{' (NO AD)' if ads_n == 0 else ''}\n"
                f"👤 USER LIMIT USED ▸ <b>{cost}</b>{' (FREE)' if cost == 0 else ''} / {db.limit_value()} PER DAY\n"
                "APPLIES LIVE TO ALL POSTS OF THIS CHANNEL.\n\nSELECT AN OPTION TO MANAGE THIS CHANNEL.",
@@ -117,6 +132,8 @@ async def show_channel(update, cid: int, note: str = ""):
                     U("➕", f"adm:apchopt:{cid}:ads:1")],
                    [U("➖", f"adm:apchopt:{cid}:cost:-1"), U(f"👤 Limit: {cost}", f"adm:apchopt:{cid}:cost:0"),
                     U("➕", f"adm:apchopt:{cid}:cost:1")],
+                   [U("🤖 Own Bot" if not cb.get("token") else "🤖 Bot / Zone", f"adm:apbot:{cid}"),
+                    U("🔔 Force-Sub", f"adm:apfs:{cid}")],
                    [U("⏰ Timings", f"adm:aptm:{cid}"), U("📚 All Posts", f"adm:apall:{cid}:0")],
                    [U("➕ Create Post", f"adm:apnew:{cid}"), U("🎨 Caption", f"adm:apcb:{cid}")],
                    [U("🎭 Post Type", f"adm:aptype:{cid}"),
@@ -169,6 +186,245 @@ async def a_aptype(update, context, args):
             nxt, note = "classic", "👑 VAULT PACK CANNOT BE USED IN A SHARED GROUP.\n"
         await db.ap_set(cid, ptype=nxt)
     await show_channel(update, cid, f"{note}✅ POST TYPE: <b>{_type(await db.ap_get_channel(cid) or {})}</b>\n\n")
+
+
+# ===================================================================== force-sub of THIS channel
+# Every Autoposter channel has its OWN force-sub channels. The bot must be ADMIN (with "Invite Users") in each of them; it
+# makes a JOIN-REQUEST invite link there, so nobody can join directly: the user sends a request, the bot only REMEMBERS it
+# (it never approves anything - the channel admin does) and the user passes the gate. No own list = the global Force-Sub.
+FS_MAX = 10
+_TG_LINK = re.compile(r"^https://t\.me/(\+|joinchat/)?[A-Za-z0-9_\-]{4,}$")
+
+
+def _fs_find(chans: list, fid: int):
+    return next((i for i, c in enumerate(chans) if c["id"] == fid), None)
+
+
+async def _fs_link(bot, chat_id: int, request: bool):
+    """(link, why): a NEW invite link made by the bot. request=True = join-request link (no direct join)."""
+    try:
+        me = await bot.get_chat_member(chat_id, bot.id)
+        if getattr(me, "can_invite_users", None) is False:
+            return None, "GIVE THE BOT THE “INVITE USERS” PERMISSION THERE, THEN TRY AGAIN."
+    except TelegramError:
+        pass
+    try:
+        inv = await bot.create_chat_invite_link(chat_id, name="Force-Sub", creates_join_request=request)
+        return inv.invite_link, ""
+    except TelegramError as e:
+        return None, f"COULD NOT CREATE THE INVITE LINK ▸ <code>{esc(str(e)[:80])}</code>"
+
+
+async def _fs_revoke(bot, chat_id: int, link: str):
+    """Kill an old bot-made link (best effort - a pasted link of another admin simply fails and is ignored)."""
+    try:
+        await bot.revoke_chat_invite_link(chat_id, link)
+    except TelegramError:
+        pass
+
+
+async def show_fsub(update, cid: int, msg: str = ""):
+    ch = await db.ap_get_channel(cid)
+    if not ch:
+        await _gone(update)
+        return
+    chans, on = await db.ap_fsub(cid)
+    rows = [[nm(f"{'🔒' if c.get('req', True) else '🔓'} {c['title'][:28]}", f"adm:apfsch:{cid}:{c['id']}")] for c in chans]
+    btns = [U("➕ Add Channel", f"adm:apfsadd:{cid}")]
+    if chans:
+        btns.append(U("🔕 Turn OFF" if on else "🔔 Turn ON", f"adm:apfston:{cid}"))
+    rows.append(btns)
+    rows.append([U("🔙 Back", f"adm:apc:{cid}")])
+    if chans:
+        info = (f"STATUS ▸ <b>{onoff(on)}</b> · CHANNELS ▸ <b>{len(chans)}</b>\n"
+                "🔒 = REQUEST LINK (NO DIRECT JOIN) · 🔓 = DIRECT LINK\n\nTAP A CHANNEL TO MANAGE IT.")
+    else:
+        g = S.get("fsub_channels") or []
+        info = ("NO OWN CHANNEL YET ▸ THIS CHANNEL USES THE <b>GLOBAL</b> FORCE-SUB "
+                f"({len(g) if S.get('fsub_enabled') else 'OFF'}).\n\n"
+                "ADD A CHANNEL: THE BOT MUST BE <b>ADMIN</b> THERE WITH “INVITE USERS”. "
+                "IT MAKES A JOIN-REQUEST LINK, SO NOBODY CAN JOIN DIRECTLY.")
+    await show(update, f"{msg}🔔 <b>FORCE-SUB</b> — {html.escape(ch['title'])}\n\n{info}", M(rows))
+
+
+async def show_fsub_chan(update, cid: int, fid: int, msg: str = ""):
+    chans, _ = await db.ap_fsub(cid)
+    idx = _fs_find(chans, fid)
+    if idx is None:
+        await show_fsub(update, cid)
+        return
+    c = chans[idx]
+    req = c.get("req", True)
+    await show(update,
+               f"{msg}📢 <b>{html.escape(c['title'])}</b>\n\nPOSITION ▸ <b>{idx + 1}/{len(chans)}</b>\n"
+               f"LINK TYPE ▸ <b>{'🔒 REQUEST (NO DIRECT JOIN)' if req else '🔓 DIRECT'}</b>\n"
+               f"LINK ▸ {html.escape(c.get('link') or '—')}",
+               M([[U("🔓 Make Direct" if req else "🔒 Make Request", f"adm:apfsmode:{cid}:{fid}")],
+                  [U("🔗 New Link", f"adm:apfsnew:{cid}:{fid}"), U("✏️ Paste Link", f"adm:apfslink:{cid}:{fid}")],
+                  [U("⬆️ Up", f"adm:apfsup:{cid}:{fid}"), U("⬇️ Down", f"adm:apfsdown:{cid}:{fid}"),
+                   U("🗑 Remove", f"adm:apfsrm:{cid}:{fid}")],
+                  [U("🔙 Back", f"adm:apfs:{cid}")]]))
+
+
+@action("apfs")
+async def a_apfs(update, context, args):
+    await show_fsub(update, int(args[0]))
+
+
+@action("apfsch")
+async def a_apfsch(update, context, args):
+    await show_fsub_chan(update, int(args[0]), int(args[1]))
+
+
+@action("apfston")
+async def a_apfston(update, context, args):
+    cid = int(args[0])
+    _, on = await db.ap_fsub(cid)
+    await db.ap_set(cid, fsub_on=not on)
+    await show_fsub(update, cid, "✅ UPDATED.\n\n")
+
+
+@action("apfsadd")
+async def a_apfsadd(update, context, args):
+    cid = int(args[0])
+    chans, _ = await db.ap_fsub(cid)
+    if len(chans) >= FS_MAX:
+        await show_fsub(update, cid, f"⚠️ MAX {FS_MAX} CHANNELS.\n\n")
+        return
+    context.user_data["ap_cid"] = cid
+    await ask_chat(update, context, "ap_fsadd",
+                   "➕ <b>ADD FORCE-SUB CHANNEL</b>\n\nCHOOSE THE CHANNEL THIS CHANNEL'S USERS MUST JOIN.\n"
+                   "THE BOT MUST BE ADMIN THERE (INVITE USERS).")
+
+
+@state("ap_fsadd")
+async def st_ap_fsadd(update, context):
+    cid = context.user_data.get("ap_cid")
+    chat = await resolve_channel(update, context, need_post=False)      # also checks: the bot is ADMIN there
+    if not chat or cid is None:
+        return
+    chans, _ = await db.ap_fsub(cid)
+    if _fs_find(chans, chat.id) is not None:
+        context.user_data.pop("state", None)
+        await update.effective_message.reply_text(
+            "ℹ️ ALREADY IN THE LIST.", reply_markup=M([[U("🔔 Force-Sub", f"adm:apfs:{cid}")]]))
+        return
+    link, why = await _fs_link(context.bot, chat.id, request=True)
+    if not link:
+        await update.effective_message.reply_text(f"⚠️ {why}", reply_markup=K.cancel())
+        return
+    chans.append({"id": chat.id, "title": chat.title or str(chat.id), "link": link, "req": True})
+    await db.ap_set(cid, fsub=chans)
+    context.user_data.pop("state", None)
+    await update.effective_message.reply_text(
+        f"✅ ADDED <b>{html.escape(chat.title or '')}</b> ▸ 🔒 REQUEST LINK (NO DIRECT JOIN).",
+        reply_markup=M([[U("🔔 Force-Sub", f"adm:apfs:{cid}"), U("📺 Channel", f"adm:apc:{cid}")]]))
+
+
+@action("apfsmode")
+async def a_apfsmode(update, context, args):
+    cid, fid = int(args[0]), int(args[1])
+    chans, _ = await db.ap_fsub(cid)
+    idx = _fs_find(chans, fid)
+    if idx is None:
+        await show_fsub(update, cid)
+        return
+    c = chans[idx]
+    want_req = not c.get("req", True)
+    link, why = await _fs_link(context.bot, fid, request=want_req)
+    if not link:
+        await show_fsub_chan(update, cid, fid, f"⚠️ {why}\n\n")
+        return
+    if c.get("link"):
+        await _fs_revoke(context.bot, fid, c["link"])
+    chans[idx] = {**c, "link": link, "req": want_req}
+    await db.ap_set(cid, fsub=chans)
+    await show_fsub_chan(update, cid, fid, "✅ " + ("🔒 REQUEST LINK (NO DIRECT JOIN)." if want_req else "🔓 DIRECT LINK.") + "\n\n")
+
+
+@action("apfsnew")
+async def a_apfsnew(update, context, args):
+    cid, fid = int(args[0]), int(args[1])
+    chans, _ = await db.ap_fsub(cid)
+    idx = _fs_find(chans, fid)
+    if idx is None:
+        await show_fsub(update, cid)
+        return
+    c = chans[idx]
+    link, why = await _fs_link(context.bot, fid, request=c.get("req", True))
+    if not link:
+        await show_fsub_chan(update, cid, fid, f"⚠️ {why}\n\n")
+        return
+    if c.get("link"):
+        await _fs_revoke(context.bot, fid, c["link"])
+    chans[idx] = {**c, "link": link}
+    await db.ap_set(cid, fsub=chans)
+    await show_fsub_chan(update, cid, fid, "✅ NEW LINK MADE, THE OLD ONE IS REVOKED.\n\n")
+
+
+@action("apfslink")
+async def a_apfslink(update, context, args):
+    cid, fid = int(args[0]), int(args[1])
+    chans, _ = await db.ap_fsub(cid)
+    idx = _fs_find(chans, fid)
+    if idx is None:
+        await show_fsub(update, cid)
+        return
+    context.user_data["ap_cid"], context.user_data["ap_fid"] = cid, fid
+    await ask(update, context, "ap_fslink",
+              f"✏️ <b>PASTE LINK</b> — {html.escape(chans[idx]['title'])}\n\n"
+              "SEND THE INVITE LINK YOU MADE IN THAT CHANNEL ▸ <code>https://t.me/+xxxx</code>\n"
+              f"LINK TYPE STAYS <b>{'🔒 REQUEST' if chans[idx].get('req', True) else '🔓 DIRECT'}</b> — "
+              "CREATE IT WITH “REQUEST ADMIN APPROVAL” ON, IF IT SHOULD BE A REQUEST LINK.")
+
+
+@state("ap_fslink")
+async def st_ap_fslink(update, context):
+    msg = update.effective_message
+    cid, fid = context.user_data.get("ap_cid"), context.user_data.get("ap_fid")
+    link = (msg.text or "").strip()
+    if cid is None or fid is None or not _TG_LINK.match(link):
+        await msg.reply_text("⚠️ SEND A LINK LIKE <code>https://t.me/+xxxx</code>.", reply_markup=K.cancel())
+        return
+    chans, _ = await db.ap_fsub(cid)
+    idx = _fs_find(chans, fid)
+    if idx is None:
+        context.user_data.pop("state", None)
+        await msg.reply_text("⚠️ CHANNEL NOT FOUND.", reply_markup=M([[U("🔔 Force-Sub", f"adm:apfs:{cid}")]]))
+        return
+    chans[idx] = {**chans[idx], "link": link}
+    await db.ap_set(cid, fsub=chans)
+    context.user_data.pop("state", None)
+    await msg.reply_text("✅ LINK SAVED.", reply_markup=M([[U("🔙 Back", f"adm:apfsch:{cid}:{fid}")]]))
+
+
+async def _fs_move(cid: int, fid: int, delta: int):
+    chans, _ = await db.ap_fsub(cid)
+    idx = _fs_find(chans, fid)
+    new = None if idx is None else idx + delta
+    if new is not None and 0 <= new < len(chans):
+        chans[idx], chans[new] = chans[new], chans[idx]
+        await db.ap_set(cid, fsub=chans)
+
+
+@action("apfsup")
+async def a_apfsup(update, context, args):
+    await _fs_move(int(args[0]), int(args[1]), -1)
+    await show_fsub_chan(update, int(args[0]), int(args[1]))
+
+
+@action("apfsdown")
+async def a_apfsdown(update, context, args):
+    await _fs_move(int(args[0]), int(args[1]), 1)
+    await show_fsub_chan(update, int(args[0]), int(args[1]))
+
+
+@action("apfsrm")
+async def a_apfsrm(update, context, args):
+    cid, fid = int(args[0]), int(args[1])
+    chans, _ = await db.ap_fsub(cid)
+    await db.ap_set(cid, fsub=[c for c in chans if c["id"] != fid])
+    await show_fsub(update, cid, "🗑 CHANNEL REMOVED.\n\n")
 
 
 # ---------------------------------------------------------------------- queue
@@ -273,12 +529,13 @@ async def a_apmode(update, context, args):
 async def a_aprm(update, context, args):
     cid = int(args[0])
     await show(update,
-               "🗑 <b>REMOVE THIS CHANNEL?</b>\n\nSHARE LINKS AND FILES STAY SAFE.",
+               "🗑 <b>REMOVE THIS CHANNEL?</b>\n\nSHARE LINKS AND FILES STAY SAFE. ITS OWN BOT (IF ANY) IS DISCONNECTED.",
                M([[U("✅ Yes, Remove", f"adm:aprmyes:{cid}"), U("❌ No", f"adm:apc:{cid}")]]))
 
 
 @action("aprmyes")
 async def a_aprmyes(update, context, args):
+    await CB.runtime.stop(int(args[0]))               # its own bot stops (the token stays unused)
     await db.ap_remove_channel(int(args[0]))
     await show(update, "🗑 CHANNEL REMOVED.", K.back("ap"))
 
@@ -748,17 +1005,17 @@ async def show_post(update, bot, token: str, note: str = ""):
         await show(update, "⚠️ POST NOT FOUND.", K.back("ap"))
         return
     if p.get("ptype") == "pair":
-        links = (f"🖼 PREVIEW (FREE): <code>{share_link(bot.username, token)}</code>\n"
-                 f"🎬 VIDEO (AD): <code>{share_link(bot.username, p['vtoken'])}</code>")
+        links = (f"🖼 PREVIEW (FREE): <code>{share_link(bot.username, token, p['chan'])}</code>\n"
+                 f"🎬 VIDEO (AD): <code>{share_link(bot.username, p['vtoken'], p['chan'])}</code>")
     elif p.get("ptype") == "batch":
         links = (f"🖼 PREVIEW: {p.get('tg_url') or '—'}\n"
-                 + (f"🎬 VIDEOS: <code>{share_link(bot.username, p['vtoken'])}</code>\n" if p.get("vtoken") else "")
+                 + (f"🎬 VIDEOS: <code>{share_link(bot.username, p['vtoken'], p['chan'])}</code>\n" if p.get("vtoken") else "")
                  + f"📂 FOLDER: {html.escape(p.get('batch_name') or '')}"
                  + (f"\n🔢 POSTED AS #{p['posted_no']}" if p.get("posted_no") else "")
                  + (f"\n🕓 NEXT POSSIBLE: IN {max(1, int((p['not_before'] - time.time()) // 86400))} D"
                     if not p["posted"] and float(p.get("not_before") or 0) > time.time() else ""))
     else:
-        links = f"🔗 <code>{share_link(bot.username, token)}</code>"
+        links = f"🔗 <code>{share_link(bot.username, token, p['chan'])}</code>"
     ads_n, cost = db.chan_opts(await db.ap_get_channel(p["chan"]))
     opts = f"\n\n📺 Ads: {ads_n} · 👤 Limit: {cost} (channel setting)"
     await show(update,
@@ -1027,3 +1284,297 @@ async def a_apdone(update, context, args):
     AP.spawn(_job(AP.create_posts(context.bot, items, cid, update.effective_user.id,
                                   status.chat_id, status.message_id),
                   context.bot, status.chat_id))
+
+
+# ===================================================================== OWN BOT of a channel (token + Monetag zone + postback)
+# Owner only (it routes money). No token = the channel uses the main bot, exactly as before.
+def _usd(x) -> str:
+    return f"${float(x or 0):,.2f}"
+
+
+async def _chbot_ctx(update, cid: int):
+    ch = await db.ap_get_channel(cid)
+    if not ch:
+        await _gone(update)
+        return None, {}
+    return ch, db.chan_bot(ch)
+
+
+async def show_chbot(update, context, cid: int, msg: str = ""):
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    main = context.bot.username
+    if not b.get("token"):
+        await show(update,
+                   _note(msg) + head("🤖", "Own Bot", "", of=ch["title"]) + "\n"
+                   f"BOT ▸ <b>NOT CONNECTED</b> — THIS CHANNEL USES THE MAIN BOT <b>@{esc(main)}</b>\n\n"
+                   "CONNECT A BOT TO MAKE IT THE BOT OF THIS CHANNEL: EVERY POST (OLD AND NEW) OPENS IT, "
+                   "AND IT GETS ITS OWN MONETAG ZONE ID AND POSTBACK URL.\n"
+                   "ADD IT AS ADMIN IN THE DATABASE CHANNEL AFTERWARDS.",
+                   kb([[U("🔑 Connect Bot", f"adm:apbtok:{cid}")]], U("🔙 Back", f"adm:apc:{cid}")))
+        return
+    running = CB.runtime.running(cid)
+    ok, why = await CB.runtime.db_access(cid) if running else (False, "")
+    zone = ads._zone_ok(b.get("zone"))
+    since = await db.bot_stat_sum(cid, 1)
+    d30 = await db.bot_stat_sum(cid, 30)
+    lines = [
+        f"BOT ▸ <b>@{esc(b.get('username'))}</b> · " + ("<b>RUNNING</b>" if running else "<b>NOT RUNNING</b> (MAIN BOT IS USED)"),
+        (f"⚠️ {esc(CB.runtime.errors.get(cid) or 'START FAILED')}" if not running else
+         ("DB CHANNEL ACCESS ▸ <b>OK ✅</b>" if ok else f"⚠️ {esc(why)}")),
+        f"ZONE ID ▸ <b>{zone}</b>" if zone else f"ZONE ID ▸ <b>NOT SET</b> (MAIN ZONE <b>{ads.zone() or 'NOT SET'}</b> IS USED)",
+        f"SERVER VERIFY ▸ <b>{onoff(b.get('verify', True) is not False)}</b>" + ("" if zone else " (MAIN SETTING)"),
+        f"LAST POSTBACK ▸ <b>{ago(b.get('last_pb'))}</b>",
+        f"USERS ▸ <b>{await db.bot_user_count(cid)}</b> · VIEWS 30D ▸ <b>{int(d30.get('views', 0))}</b>",
+        f"EARNED ▸ TODAY <b>{_usd(since.get('rev'))}</b> · 30D <b>{_usd(d30.get('rev'))}</b>",
+    ]
+    if zone and not b.get("last_pb") and b.get("verify", True) is not False:
+        lines.append("⚠️ NO POSTBACK YET. PASTE THE POSTBACK URL IN MONETAG (📡 POSTBACK URL).")
+    if not ads.mini_app_ready():
+        lines.append("⚠️ BASE_URL MUST BE A PUBLIC HTTPS URL.")
+    await show(update,
+               _note(msg) + head("🤖", "Own Bot", "", of=ch["title"]) + "\n" + "\n".join(lines),
+               kb(grid([("🔑 Change Token", f"adm:apbtok:{cid}"), ("✏️ Zone ID", f"adm:apbzone:{cid}"),
+                        ("📡 Postback URL", f"adm:apbpb:{cid}"), ("🔗 SDK URL", f"adm:apbsdk:{cid}"),
+                        (f"🛰 Verify: {onoff(b.get('verify', True) is not False)}", f"adm:apbver:{cid}"),
+                        ("📈 Ad Stats", f"adm:apbstat:{cid}"),
+                        ("🔄 Refresh", f"adm:apbot:{cid}"), ("🔌 Disconnect", f"adm:apbdis:{cid}")]),
+                  U("🔙 Back", f"adm:apc:{cid}")))
+
+
+@action("apbots")
+@owner_only
+async def a_apbots(update, context, args):
+    """Overview: every channel with its bot."""
+    rows = []
+    for c in await db.ap_list_channels():
+        b = db.chan_bot(c)
+        tag = (f"🤖 @{b['username']}" if CB.runtime.running(c["_id"]) else f"⚠️ @{b.get('username') or '?'}") if b.get("token") else "MAIN BOT"
+        rows.append([nm(f"📺 {c['title'][:22]} · {tag}", f"adm:apbot:{c['_id']}")])
+    rows.append([U("🔙 Back", "adm:ap")])
+    await show(update,
+               head("🤖", "Channel Bots", "EACH CHANNEL CAN HAVE ITS OWN BOT, MONETAG ZONE AND POSTBACK URL. "
+                                          "A CHANNEL WITHOUT A BOT USES THE MAIN BOT.\n\nTAP A CHANNEL TO MANAGE ITS BOT."
+                    if len(rows) > 1 else "NO CHANNEL ADDED YET."),
+               M(rows))
+
+
+@action("apbot")
+@owner_only
+async def a_apbot(update, context, args):
+    context.user_data.pop("state", None)
+    await show_chbot(update, context, int(args[0]))
+
+
+@action("apbtok")
+@owner_only
+async def a_apbtok(update, context, args):
+    cid = int(args[0])
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    context.user_data["ap_cid"] = cid
+    await ask(update, context, "ap_bottoken",
+              head("🔑", "Bot Token", "", of=ch["title"]) + "\n"
+              "1. OPEN @BOTFATHER -> /newbot (A NEW BOT JUST FOR THIS CHANNEL).\n"
+              "2. SEND ME ITS TOKEN HERE.\n"
+              "3. ADD THAT BOT AS ADMIN IN THE DATABASE CHANNEL (IT SENDS THE FILES FROM THERE).\n\n"
+              "<i>I DELETE YOUR MESSAGE RIGHT AFTER READING THE TOKEN.</i>")
+
+
+@state("ap_bottoken")
+async def st_ap_bottoken(update, context):
+    msg = update.effective_message
+    if not is_owner(update.effective_user.id):
+        return
+    cid = context.user_data.get("ap_cid")
+    token = (msg.text or "").strip()
+    try:
+        if cid is None or not token:
+            await msg.reply_text("⚠️ SEND THE BOT TOKEN AS TEXT.", reply_markup=K.cancel())
+            return
+        wait = await msg.reply_text("⏳ CONNECTING…")
+        try:
+            name = await CB.runtime.connect(cid, token)
+        except ValueError as e:
+            await wait.edit_text(f"⚠️ {esc(str(e)).upper()}.", parse_mode=ParseMode.HTML, reply_markup=K.cancel())
+            return
+        except Exception as e:
+            await wait.edit_text(f"⚠️ <b>TOKEN NOT ACCEPTED</b>\n\n<code>{esc(e)}</code>", parse_mode=ParseMode.HTML,
+                                 reply_markup=K.cancel())
+            return
+        context.user_data.pop("state", None)
+        ch = await db.ap_get_channel(cid) or {}
+        ok, why = await CB.runtime.db_access(cid)
+        await wait.edit_text(
+            styled(head("✅", "Bot Connected", f"@{esc(name)} NOW OPENS EVERY POST OF <b>{esc(ch.get('title'))}</b>.\n"
+                        + ("" if ok else hl(f"⚠️ {why}. WITHOUT THIS ITS USERS GET NO FILES.")) +
+                        "\nNEXT: ✏️ ZONE ID, THEN 📡 POSTBACK URL.")),
+            parse_mode=ParseMode.HTML, reply_markup=K.back(f"apbot:{cid}"))
+    finally:
+        try:
+            await msg.delete()                          # never leave the token in the chat
+        except TelegramError:
+            pass
+
+
+@action("apbzone")
+@owner_only
+async def a_apbzone(update, context, args):
+    cid = int(args[0])
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    if not b.get("token"):
+        await show_chbot(update, context, cid, "⚠️ CONNECT THE BOT FIRST.")
+        return
+    context.user_data["ap_cid"] = cid
+    await ask(update, context, "ap_botzone",
+              head("✏️", "Zone ID", f"NOW ▸ <code>{ads._zone_ok(b.get('zone')) or 'NOT SET'}</code>\n\n"
+                                    "SEND THE MONETAG <b>SDK ZONE ID</b> OF THIS BOT (DIGITS ONLY).\n"
+                                    f"SEND <code>-</code> TO USE THE MAIN ZONE (<code>{ads.zone() or 'NOT SET'}</code>).", of=ch["title"]))
+
+
+@state("ap_botzone")
+async def st_ap_botzone(update, context):
+    msg = update.effective_message
+    cid = context.user_data.get("ap_cid")
+    z = (msg.text or "").strip()
+    if not is_owner(update.effective_user.id) or cid is None:
+        return
+    if z != "-" and not re.fullmatch(r"\d{3,14}", z):
+        await msg.reply_text("⚠️ SEND THE ZONE ID AS DIGITS ONLY (OR <code>-</code>).", reply_markup=K.cancel())
+        return
+    await db.ap_set_bot(cid, zone="" if z == "-" else z)
+    context.user_data.pop("state", None)
+    await msg.reply_text(styled("✅ ZONE ID SAVED." if z != "-" else "✅ THIS BOT NOW USES THE MAIN ZONE."),
+                         reply_markup=K.back(f"apbot:{cid}"))
+
+
+@action("apbsdk")
+@owner_only
+async def a_apbsdk(update, context, args):
+    cid = int(args[0])
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    if not b.get("token"):
+        await show_chbot(update, context, cid, "⚠️ CONNECT THE BOT FIRST.")
+        return
+    context.user_data["ap_cid"] = cid
+    await ask(update, context, "ap_botsdk",
+              head("🔗", "SDK URL", f"NOW ▸ <code>{esc(ads._sdk_ok(b.get('sdk')) or ads.sdk_url())}</code>"
+                                    f"{'' if b.get('sdk') else ' (MAIN)'}\n\n"
+                                    "SEND THE <code>src</code> OF THE SCRIPT TAG FROM THIS ZONE'S MONETAG CODE.\n"
+                                    "SEND <code>-</code> TO USE THE MAIN SDK URL.", of=ch["title"]))
+
+
+@state("ap_botsdk")
+async def st_ap_botsdk(update, context):
+    msg = update.effective_message
+    cid = context.user_data.get("ap_cid")
+    u = (msg.text or "").strip()
+    if not is_owner(update.effective_user.id) or cid is None:
+        return
+    if u.startswith("//"):
+        u = "https:" + u
+    if u != "-" and not ads._sdk_ok(u):
+        await msg.reply_text("⚠️ SEND A VALID HTTPS URL (OR <code>-</code>).", reply_markup=K.cancel())
+        return
+    await db.ap_set_bot(cid, sdk="" if u == "-" else u)
+    context.user_data.pop("state", None)
+    await msg.reply_text("✅ SDK URL SAVED.", reply_markup=K.back(f"apbot:{cid}"))
+
+
+@action("apbver")
+@owner_only
+async def a_apbver(update, context, args):
+    cid = int(args[0])
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    await db.ap_set_bot(cid, verify=not (b.get("verify", True) is not False))
+    await show_chbot(update, context, cid, "✅ SAVED.")
+
+
+async def show_chbot_pb(update, cid: int, msg: str = ""):
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    await show(update,
+               _note(msg) + head("📡", "Postback URL",
+                                 "MONETAG → THIS BOT'S SDK ZONE → POSTBACK URL:\n"
+                                 f"<code>{esc(await ads.postback_url(cid))}</code>\n\n"
+                                 "MONETAG → TELEGRAM MINI APP URL:\n"
+                                 f"<code>{esc(config.BASE_URL or 'BASE_URL NOT SET')}</code>\n\n"
+                                 "THIS URL IS ONLY FOR THIS BOT'S ZONE. THE MAIN BOT HAS ITS OWN (MONETIZATION ▸ ADS).",
+                                 of=ch["title"]),
+               kb(grid([("🔑 New Secret", f"adm:apbsec:{cid}"), ("🔙 Back", f"adm:apbot:{cid}")])))
+
+
+@action("apbpb")
+@owner_only
+async def a_apbpb(update, context, args):
+    await show_chbot_pb(update, int(args[0]))
+
+
+@action("apbsec")
+@owner_only
+async def a_apbsec(update, context, args):
+    cid = int(args[0])
+    if not (await db.ap_get_channel(cid)):
+        await _gone(update)
+        return
+    await db.ap_bot_secret(cid, renew=True)
+    await show_chbot_pb(update, cid, "🔑 NEW SECRET CREATED. PASTE THE NEW URL IN MONETAG.")
+
+
+@action("apbstat")
+@owner_only
+async def a_apbstat(update, context, args):
+    cid = int(args[0])
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    t, w, m, a = (await db.bot_stat_sum(cid, 1), await db.bot_stat_sum(cid, 7),
+                  await db.bot_stat_sum(cid, 30), await db.bot_stat_sum(cid, 0))
+
+    def n(d, k):
+        return int(d.get(k, 0))
+    imp30 = n(m, "imp")
+    await show(update,
+               head("📈", "Ad Stats",
+                    f"EARNED ▸ TODAY <b>{_usd(t.get('rev'))}</b> · 7D <b>{_usd(w.get('rev'))}</b> · "
+                    f"30D <b>{_usd(m.get('rev'))}</b> · ALL <b>{_usd(a.get('rev'))}</b>\n"
+                    f"🎯 eCPM (30D) ▸ <b>{_usd(m.get('rev', 0) / imp30 * 1000) if imp30 else '—'}</b>\n\n"
+                    f"ADS SHOWN ▸ <b>{n(m, 'imp')}</b> · CLICKS ▸ <b>{n(m, 'clk')}</b> (30D)\n"
+                    f"GATES ▸ <b>{n(m, 'gates')}</b> · VERIFIED ▸ <b>{n(m, 'verified')}</b> · "
+                    f"FREE ▸ <b>{n(m, 'fallback')}</b> · BLOCKED ▸ <b>{n(m, 'blocked')}</b> (30D)\n"
+                    f"VIEWS ▸ <b>{n(m, 'views')}</b> (30D) · <b>{n(a, 'views')}</b> (ALL)\n"
+                    f"USERS ▸ <b>{await db.bot_user_count(cid)}</b>\n\n"
+                    f"🛰 LAST POSTBACK ▸ <b>{ago(b.get('last_pb'))}</b>\n"
+                    "<i>MONETAG ESTIMATE · UTC DAYS, LIKE MONETAG.</i>", of=ch["title"]),
+               kb(grid([("🔄 Refresh", f"adm:apbstat:{cid}"), ("🔙 Back", f"adm:apbot:{cid}")])))
+
+
+@action("apbdis")
+@owner_only
+async def a_apbdis(update, context, args):
+    cid = int(args[0])
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    await show(update,
+               head("🔌", "Disconnect Bot?", f"@{esc(b.get('username'))} STOPS. EVERY POST OF THIS CHANNEL OPENS THE MAIN BOT AGAIN "
+                                              "(LINKS KEEP WORKING). THE ZONE ID AND POSTBACK URL OF THIS BOT ARE DELETED.\n"
+                                              + hl("THE BOT TOKEN IS DELETED FROM THE DATABASE."), of=ch["title"]),
+               M([[U("✅ Yes, Disconnect", f"adm:apbdisy:{cid}"), U("❌ No", f"adm:apbot:{cid}")]]))
+
+
+@action("apbdisy")
+@owner_only
+async def a_apbdisy(update, context, args):
+    cid = int(args[0])
+    await CB.runtime.disconnect(cid)
+    await show_channel(update, cid, "🔌 BOT DISCONNECTED. THIS CHANNEL USES THE MAIN BOT AGAIN.\n\n")

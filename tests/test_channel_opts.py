@@ -269,7 +269,7 @@ async def main():
     await db.create_link([12], 1, "preview", token="PRV", no_ads=True, chan=CID)
     await db.create_link([13], 1, "plain admin upload", token="PLN")
     check((await db.get_link("CLS")).get("chan") == CID, "classic/video link has chan")
-    check("chan" not in await db.get_link("PRV"), "free preview link has NO chan")
+    check((await db.get_link("PRV")).get("chan") == CID, "free preview link carries the chan (its bot opens it) but stays ad-free")
     check("chan" not in await db.get_link("PLN"), "normal admin link has no chan")
 
     print("3) old posts get chan at start-up")

@@ -26,12 +26,14 @@ from handlers import analytics as _analytics    # noqa: F401  registers the Earn
 from handlers import premium as _premium_panel  # noqa: F401  registers the Premium (FamGateway) panel screens
 from handlers import transfer as _transfer      # noqa: F401  registers the Transfer screens (user-account channel copy)
 from handlers import usage as _usage            # noqa: F401  registers the VPS Usage / Plan advice screens
-from handlers import joinreq                    # Join Request Approval (silent, ON/OFF per channel / group)
 from handlers import contact                    # users can message the owner through the bot (fallback)
 from handlers import support                    # Support Bot: second bot, one forum topic per user
 from utils.backup import backup_loop
 from utils import padding
+from utils import chanbots
+from utils import helpers
 from utils import chats as _chats
+from utils import membership
 from utils.links import register_bot
 from utils.mtproto import mtproto
 from utils.web import start_web_server
@@ -49,6 +51,11 @@ log = logging.getLogger("bot")
 async def post_init(app):
     await db.init_db()                                   # connect, indexes, load cached settings
     app.bot_data["health"] = await start_web_server(config.PORT, app.bot)   # /health + /<token> redirect + ads Mini App
+    helpers.MAIN["bot"] = app.bot                         # owner notices + force-sub checks always go through the main bot
+    try:                                                 # every Autoposter channel's OWN bot, before the first post goes out
+        await asyncio.wait_for(chanbots.runtime.boot(app.bot), 90)
+    except Exception as e:
+        log.warning("Channel bots: start-up not finished (%s)", e)
     await mtproto.start()                                # optional MTProto session (Autoposter range / preview) - needs API_ID, API_HASH
     app.bot_data["gc"] = asyncio.create_task(autodelete_loop(app.bot))
     app.bot_data["ap"] = asyncio.create_task(autopost_loop(app.bot))     # Autoposter scheduler
@@ -66,6 +73,7 @@ async def post_init(app):
 
 async def post_shutdown(app):
     await support.runtime.stop()
+    await chanbots.runtime.stop_all()
     await mtproto.stop()
     from utils.transfer import session as _tr_session
     await _tr_session.stop()
@@ -124,7 +132,8 @@ def main():
     # remember where the bot is admin -> shown as inline buttons in the panel (utils/chats.py)
     app.add_handler(ChatMemberHandler(_chats.on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST, _chats.on_channel_post), group=1)
-    app.add_handler(ChatJoinRequestHandler(joinreq.on_join_request))                  # silent approve, no message
+    # join requests to a force-sub channel are only REMEMBERED (so the user passes the gate) - the bot never approves them
+    app.add_handler(ChatJoinRequestHandler(membership.on_join_request))
     app.add_error_handler(on_error)
 
     # only the update types this bot really uses (less traffic, less CPU)
