@@ -26,6 +26,7 @@ from handlers import analytics as _analytics    # noqa: F401  registers the Earn
 from handlers import premium as _premium_panel  # noqa: F401  registers the Premium (FamGateway) panel screens
 from handlers import transfer as _transfer      # noqa: F401  registers the Transfer screens (user-account channel copy)
 from handlers import usage as _usage            # noqa: F401  registers the VPS Usage / Plan advice screens
+from handlers import blogverify as _blogverify  # registers the Blog Verify panel screens + the bv: callbacks below
 from handlers import contact                    # users can message the owner through the bot (fallback)
 from handlers import support                    # Support Bot: second bot, one forum topic per user
 from utils.backup import backup_loop
@@ -123,6 +124,7 @@ def main():
     app.add_handler(CommandHandler("start", start.start_cmd, filters=private))        # the ONLY command
     app.add_handler(CallbackQueryHandler(admin.callback_router, pattern=r"^adm:"))
     app.add_handler(CallbackQueryHandler(start.check_callback, pattern=r"^chk:"))
+    app.add_handler(CallbackQueryHandler(_blogverify.callback, pattern=r"^bv:"))      # Shortener + Blog verification: check / retry
     app.add_handler(CallbackQueryHandler(contact.callback, pattern=r"^ct:"))          # Reply / Ban under forwarded user messages
     # a backup file (fsb-backup-*.json.gz) sent by the owner -> restore flow (must come BEFORE the generic router)
     app.add_handler(MessageHandler(private & filters.Document.ALL & _backup.BackupDocFilter(), _backup.ingest))
