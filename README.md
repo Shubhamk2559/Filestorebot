@@ -8,6 +8,7 @@ main.py              entry point (polling + health server + auto-delete worker)
 config.py            env vars (BOT_TOKEN, API_ID, API_HASH, MONGO_URI, OWNER_ID)
 database/db.py      Motor collections + settings cache
 handlers/start.py   /start, force-sub gate, "I've Joined", file delivery
+handlers/blogverify.py + utils/blogverify.py   Shortener + Blog verification (optional extra method)
 handlers/admin.py   the whole admin panel (buttons + state machine)
 handlers/upload.py  admin uploads, batch mode, link creation
 handlers/broadcast.py  broadcast with progress + flood control
@@ -202,3 +203,28 @@ Test: add a `₹1` plan, buy it yourself, check 📈 Sales. If a payment is not 
 Logos: built-in simple marks are used; for the official ones copy `phonepe.png gpay.png paytm.png bhim.png cred.png fampay.png amazonpay.png upi.png`
 into `static/logos/` (also .svg / .webp) - picked up automatically.
 Tests: `python3 tests/test_premium.py`
+
+## 🔗 Shortener + Blog verification (optional extra method)
+An ADDITIONAL way to verify users, next to the Monetag ad gate (nothing of the old flow is removed).
+Flow: file link → blog API creates a token → `https://<blog>/verify/<token>` goes through your shortener → the user gets
+**Verify Now / How to verify / I've completed it, check** → the blog page task is finished (reading and moving through the steps,
+no ad click) → *check* asks the blog API for the token status → `completed` = the user is verified for N hours and the files arrive.
+A verified user skips the Monetag ad. If the blog or the shortener is down (timeout, retries, circuit breaker) the Monetag gate runs instead.
+
+**Setup** - `.env` (see `env.example`): `BLOG_API_URL`, `BLOG_API_KEY`, `SHORTENER_API_URL`, `SHORTENER_API_KEY` (+ optional
+`VERIFY_VALIDITY_HOURS`, `TOKEN_TTL_MINUTES`, `SHORTENER_*_PARAM`, `SHORTENER_RESPONSE_FIELD`, `VERIFY_METHOD_ENABLED`), restart, then
+Panel → Monetization → **🔗 Blog Verify** → *Test APIs* → *Turn ON*. Keys are env-only: never stored in MongoDB, never logged.
+**Rollback:** panel → *Turn OFF*, or `VERIFY_METHOD_ENABLED=false` in `.env` + restart (kill switch). Old flow is untouched either way.
+
+**API contract the blog must match** (header `X-API-Key`, JSON, UTC ISO-8601 times, errors `{"error":"code","message":"..."}`):
+```
+POST /api/tokens            {"telegram_user_id":"123","ttl_minutes":30}
+ -> 201 {"token":"<32+ url-safe chars>","telegram_user_id":"123","status":"pending","created_at":"..Z","expires_at":"..Z","steps_total":3,"min_seconds":45}
+GET  /api/tokens/{token}?telegram_user_id=123
+ -> 200 {"token":"..","telegram_user_id":"123","status":"pending|completed|expired","steps_completed":2,"steps_total":3,"created_at":"..","expires_at":"..","completed_at":null|".."}
+ -> 404 not_found, 403 user_mismatch, 401 unauthorized
+POST /api/tokens/{token}/consume   OPTIONAL (only called when BLOG_CONSUME=true)
+```
+The blog must bind the token to the telegram_user_id, finish steps in order on the SERVER, enforce `min_seconds` between creation and
+completion, compute `expired` from `expires_at`, and never require an ad click.
+Tests: `python3 tests/test_blogverify.py`.
