@@ -13,7 +13,7 @@ Collections
   ap_groups       Autoposter share groups: channels that post from ONE common pool (no repeats, 7-day gap)
   ap_bot_users    users of every CHANNEL BOT (one own bot per Autoposter channel, utils/chanbots.py)
   bot_stats       per-bot daily numbers (main bot + every channel bot): earnings, ads, views ... (UTC day)
-  join_reqs       pending join requests of the force-sub channels (only REMEMBERED, never approved by the bot)
+  join_reqs       pending join requests of the Autoposter channels' force-sub channels (only REMEMBERED, never approved by the bot)
 """
 import copy
 import datetime as dt
@@ -71,24 +71,12 @@ LIMIT_TZ = ZoneInfo("Asia/Kolkata")
 CODE_RE = re.compile(r"FSB:([A-Za-z0-9_-]{6,}):(\d+)")
 CODE_TAIL_RE = re.compile(r"\s*<code>FSB:[A-Za-z0-9_-]{6,}:\d+</code>\s*$")
 
-DEFAULT_CAPTION = (
-    "👋 <b>HELLO {mention}</b>\n\n"
-    "JOIN ALL CHANNELS BELOW, THEN TAP <b>VERIFY</b>."
-)
-
 DEFAULTS = {
     "admins": [],                 # extra admin user ids (OWNER_ID is always admin)
     "db_channel": None,           # {"id": int, "title": str}
-    "fsub_enabled": True,
-    "fsub_channels": [],          # [{"id": int, "title": str, "link": str}], order = display order
     "home_channel": None,         # {"id": int, "title": str, "link": str} - channel shown on the website main page
-    "start_image": None,          # Telegram file_id
-    "start_caption": DEFAULT_CAPTION,
-    "custom_buttons": [],         # rows of [[text, url], ...]
     "autodelete": 0,              # minutes, 0 = off
     "protect": False,             # protect_content on forwarded files
-    "custom_caption": "",         # HTML, replaces original caption when set
-    "remove_caption": False,      # strip original caption
     "daily_limit": 10,            # links per user per day (admins exempt)
     # ---- Monetag rewarded ads (Telegram Mini App) - all configured from the Ads screen of the panel
     # (these are the MAIN bot's zone / secret; every Autoposter channel can have its OWN bot with its own zone + postback)
@@ -124,7 +112,10 @@ DEFAULTS = {
 
 # Settings of features that were removed (the old second ad network). Deleted from MongoDB on start-up and after a restore.
 LEGACY_KEYS = ("ads_ag_enabled", "ads_ag_block", "ads_ag_postback", "ads_ag_share", "ads_ag_last",
-               "jr_chats")          # jr_chats = the removed Join Request Auto-Approver
+               "jr_chats",          # jr_chats = the removed Join Request Auto-Approver
+               "fsub_enabled", "fsub_channels",                       # removed global Force-Sub
+               "start_image", "start_caption", "custom_buttons",      # removed Start Image / Start Caption / Join Buttons
+               "custom_caption", "remove_caption")                    # removed File Caption
 
 
 class SettingsCache:
@@ -652,7 +643,7 @@ async def ap_get_channel(cid: int):
 #                (the bot only REMEMBERS the request, an admin approves it - the bot never approves anything)
 #   req=False -> "link" is a normal link (direct join)
 # ap_channels.<id>.fsub_on = bool (default True) - switch the channel's own force-sub OFF without deleting the list
-# A channel WITHOUT its own list uses the global Force-Sub of the panel (settings "fsub_channels").
+# A channel WITHOUT its own list simply has no force-sub (there is no global Force-Sub any more).
 # Not part of GROUP_SHARED: every channel of a share group keeps its own force-sub.
 async def ap_fsub(cid) -> tuple:
     """(list, on) - the channel's OWN force-sub list and its switch. ([], True) when the channel has none / is unknown."""

@@ -1,8 +1,7 @@
 """
 utils/membership.py
 Force-subscribe check for MANY channels using get_chat_member with a small cache.
- * Every Autoposter channel can have its OWN force-sub list (database.db.ap_fsub); a channel without one uses the
-   global Force-Sub of the panel.
+ * Every Autoposter channel can have its OWN force-sub list (database.db.ap_fsub); a channel without one has none.
  * A force-sub channel with a JOIN-REQUEST link (req=True): a user who sent the request counts as joined. The bot only
    REMEMBERS the request (on_join_request) - it never approves it, the channel admin does.
  * Only positive results are cached (300 s) so the "I've Joined" button re-checks instantly.
@@ -17,7 +16,6 @@ import time
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
 from database import db
-from database.db import settings as S
 from utils.helpers import main_bot, notify_owner, retry_seconds
 
 log = logging.getLogger(__name__)
@@ -65,13 +63,9 @@ async def _is_member(bot, user_id: int, ch: dict) -> bool:
 
 async def channels_for(cid=None) -> list:
     """The force-sub channels that apply to Autoposter channel `cid` (None = unknown / main bot without a link).
-    The channel's own list wins; no own list -> the global Force-Sub (when it is ON)."""
+    Only the channel's OWN list counts; no own list (or switched OFF) -> no force-sub."""
     own, on = await db.ap_fsub(cid)
-    if own:
-        return own if on else []
-    if not S.get("fsub_enabled"):
-        return []
-    return list(S.get("fsub_channels") or [])
+    return own if (own and on) else []
 
 
 async def get_missing(bot, user_id: int, cid=None) -> list:
@@ -92,7 +86,7 @@ async def on_join_request(update, context):
     if not req or not req.from_user:
         return
     chat_id = req.chat.id
-    if any(c.get("id") == chat_id for c in (S.get("fsub_channels") or [])) or await _is_chan_fsub(chat_id):
+    if await _is_chan_fsub(chat_id):
         await db.jr_add(chat_id, req.from_user.id)
 
 

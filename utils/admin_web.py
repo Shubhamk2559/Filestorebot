@@ -7,7 +7,7 @@ utils/admin_web.py - the web Admin Panel (Telegram Mini App).
 Security: every call carries Telegram initData that is HMAC-verified with the bot token, and the user must be an
 admin (OWNER_ID or a panel admin). Owner-only operations (Backup, Transfer, VPS, Earnings) need OWNER_ID.
 
-Access section : Force-sub, Join buttons, Ban / Unban, Admins (owner only) - fully inside the panel
+Access section : Ban / Unban, Admins (owner only) - fully inside the panel
 Growth section : Broadcast, Stats, Ads, Autoposter
 Owner section  : Earnings, Backup, Transfer, VPS usage
 Every other tile opens the matching screen in the bot chat (op "open") - those screens need typed input.
@@ -35,9 +35,8 @@ _tasks: set = set()
 
 # tiles that just open a screen of the bot chat -> callback action
 OPEN_ACTIONS = {
-    "batch": "📦 Create Batch", "links": "🔗 My Links", "dbch": "📡 Database Channel", "fsub": "🔔 Force-Sub",
-    "btns": "🔘 Join Buttons", "ban": "🚫 Ban / Unban", "admins": "👮 Admins", "simg": "🖼 Start Image",
-    "scap": "📝 Start Caption", "fcap": "🏷 File Caption", "reset": "♻️ Reset Settings",
+    "batch": "📦 Create Batch", "links": "🔗 My Links", "dbch": "📡 Database Channel",
+    "ban": "🚫 Ban / Unban", "admins": "👮 Admins", "reset": "♻️ Reset Settings",
     "tr": "🔄 Transfer", "bk": "💾 Backup / Restore", "ap": "📅 Autoposter", "bc": "📢 Broadcast",
 }
 OWNER_OPS = {"earnings", "backup", "backup_now", "backup_auto", "transfer", "vps", "admins"}
@@ -343,9 +342,8 @@ async def op_vps(uid, b, bot):
 
 
 # ======================================================================== ACCESS section
-# Force-sub, Join buttons, Ban / Unban and Admins - fully usable inside the panel (no typing in the chat).
+# Ban / Unban and Admins - fully usable inside the panel (no typing in the chat).
 _NAMES: dict = {}                      # user id -> (name, username), best effort cache for display only
-_URL_RE = re.compile(r"^(https?://|tg://)\S+$")
 
 
 async def _names(bot, ids):
@@ -383,130 +381,6 @@ def _chat_ref(value):
     if "t.me/+" in t or "joinchat" in t:
         raise Err("Private invite links can't be resolved. Use the channel's numeric ID (-100…) instead.")
     raise Err("Send the channel @username, its t.me link or its numeric ID.")
-
-
-# ---- access: force-sub
-async def _fsub_view():
-    from utils import chats as CH
-    chans = S.get("fsub_channels")
-    have = {c["id"] for c in chans}
-    known = [{"id": d["_id"], "title": d.get("title") or str(d["_id"]), "username": d.get("username") or "",
-              "type": d.get("type") or ""}
-             for d in await CH.listing(channel=True, group=True, limit=30) if d["_id"] not in have]
-    return {"on": bool(S.get("fsub_enabled")),
-            "channels": [{"id": c["id"], "title": c.get("title") or str(c["id"]), "link": c.get("link") or ""}
-                         for c in chans],
-            "known": known}
-
-
-async def op_fsub(uid, b, bot):
-    a = b.get("set")
-    if a == "toggle":
-        await S.set("fsub_enabled", not S.get("fsub_enabled"))
-    elif a in ("up", "down", "rm"):
-        try:
-            cid = int(b.get("cid"))
-        except (TypeError, ValueError):
-            raise Err("bad channel")
-        chans = list(S.get("fsub_channels"))
-        idx = next((i for i, c in enumerate(chans) if c["id"] == cid), None)
-        if idx is None:
-            raise Err("Channel is not in the list (maybe already removed).")
-        if a == "rm":
-            chans.pop(idx)
-        else:
-            new = idx + (-1 if a == "up" else 1)
-            if 0 <= new < len(chans):
-                chans[idx], chans[new] = chans[new], chans[idx]
-        await S.set("fsub_channels", chans)
-    elif a == "add":
-        from handlers import admin as AD
-        from utils import chats as CH
-        ref = _chat_ref(b.get("value"))
-        try:
-            chat = await bot.get_chat(ref)
-            ok, why = await AD.bot_admin_status(bot, chat.id, False)
-        except TelegramError as e:
-            raise Err(f"Can't access that chat ({e}). Add the bot as an admin there and try again.")
-        if not ok:
-            raise Err(why)
-        if chat.type not in ("channel", "group", "supergroup"):
-            raise Err("That is not a channel or group.")
-        chans = list(S.get("fsub_channels"))
-        if any(c["id"] == chat.id for c in chans):
-            raise Err("That channel is already in the list.")
-        link = await AD.make_invite_link(bot, chat)
-        if not link:
-            raise Err("Can't create an invite link. Give the bot the 'Invite Users' permission and try again.")
-        await CH.remember(chat)
-        chans.append({"id": chat.id, "title": chat.title or str(chat.id), "link": link})
-        await S.set("fsub_channels", chans)
-        out = await _fsub_view()
-        out["added"] = chat.title or str(chat.id)
-        return out
-    elif a is not None:
-        raise Err("unknown action")
-    return await _fsub_view()
-
-
-# ---- access: join buttons
-def _btns_view():
-    chans = S.get("fsub_channels") if S.get("fsub_enabled") else []
-    return {"rows": S.get("custom_buttons"),
-            "channels": [(c.get("title") or str(c["id"]))[:28] for c in chans],
-            "count": sum(len(r) for r in S.get("custom_buttons"))}
-
-
-def _clean_button(label, url):
-    label, url = str(label or "").strip(), str(url or "").strip()
-    if not label:
-        raise Err("Write the button text.")
-    if len(label) > 60:
-        raise Err("Button text is too long (max 60 characters).")
-    if " - " in label or "|" in label:
-        raise Err("Button text can't contain ' - ' or '|'.")
-    if not _URL_RE.match(url):
-        raise Err("The link must start with https://, http:// or tg://")
-    return [label, url]
-
-
-async def op_btns(uid, b, bot):
-    a = b.get("set")
-    rows = [list(map(list, r)) for r in S.get("custom_buttons")]
-    if a == "add":
-        btn = _clean_button(b.get("label"), b.get("url"))
-        if b.get("same_row") and rows:
-            if len(rows[-1]) >= 3:
-                raise Err("A row holds at most 3 buttons. Turn off 'same row'.")
-            rows[-1].append(btn)
-        else:
-            rows.append([btn])
-        if sum(len(r) for r in rows) > 20:
-            raise Err("Too many buttons (max 20).")
-        await S.set("custom_buttons", rows)
-    elif a == "del":
-        try:
-            r, c = int(b.get("r")), int(b.get("c"))
-            rows[r].pop(c)
-        except (TypeError, ValueError, IndexError):
-            raise Err("Button not found (maybe already removed).")
-        rows = [x for x in rows if x]
-        await S.set("custom_buttons", rows)
-    elif a == "bulk":
-        from handlers import admin as AD
-        text = str(b.get("text") or "")
-        if len(text) > 4000:
-            raise Err("Text too long.")
-        try:
-            new = AD.parse_buttons(text)
-        except ValueError as e:
-            raise Err(f"{e}. Format: Text - https://link")
-        await S.set("custom_buttons", new)
-    elif a == "clear":
-        await S.set("custom_buttons", [])
-    elif a is not None:
-        raise Err("unknown action")
-    return _btns_view()
 
 
 # ---- access: ban / unban

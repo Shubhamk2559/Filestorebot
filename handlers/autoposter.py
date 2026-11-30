@@ -12,7 +12,7 @@ Autoposter screens of the admin panel (registered into handlers.admin's ACTIONS 
       🔁 MODE         loop / one pass             ⏸ / ▶️         turn the channel OFF / ON
       🔗 SHARE WITH   channels share ONE pool of posts (own timings; caption / button / thumbnail / ads / limit / mode are common)
       🔔 FORCE-SUB    this channel's OWN force-sub channels (bot = admin there, join-request invite links, no direct join).
-                      No own list = the global Force-Sub of the panel is used.
+                      No own list = no force-sub for this channel.
       🤖 OWN BOT      (owner) the channel's OWN bot: token, Monetag zone id, SDK url, Postback URL, ad stats. Every post of the
                       channel opens that bot. No token = the channel uses the main bot.
 
@@ -31,12 +31,13 @@ from telegram.error import TelegramError
 import config
 from database import db
 from database.db import settings as S
-from handlers.admin import PAGE, action, ask, ask_chat, resolve_channel, show, state
+from handlers.admin import PAGE, action, ask, ask_chat, bot_admin_status, resolve_channel, show, state
 from handlers.upload import media_info
 from utils import ads
 from utils import autoposter as AP
 from utils import batch as BT
 from utils import chanbots as CB
+from utils import chats as CH
 from utils import zipvault as ZV
 from utils import keyboards as K
 from utils.keyboards import grid, kb, nm, pager, ub as U
@@ -121,7 +122,7 @@ async def show_channel(update, cid: int, note: str = ""):
                if cb.get("token") and cb.get("username") else "🤖 BOT ▸ <b>MAIN BOT</b>\n")
     fs_own, fs_on = await db.ap_fsub(cid)
     fsline = (f"🔔 FORCE-SUB ▸ <b>OWN · {len(fs_own)} CHANNEL(S) · {onoff(fs_on)}</b>\n" if fs_own
-              else "🔔 FORCE-SUB ▸ <b>GLOBAL</b>\n")
+              else "🔔 FORCE-SUB ▸ <b>NONE</b>\n")
     await show(update,
                f"{note}📺 <b>{html.escape(ch['title'])}</b>\n\n{grp}{botline}{fsline}"
                f"📺 ADS BEFORE FILE ▸ <b>{ads_n}</b>{' (NO AD)' if ads_n == 0 else ''}\n"
@@ -189,9 +190,9 @@ async def a_aptype(update, context, args):
 
 
 # ===================================================================== force-sub of THIS channel
-# Every Autoposter channel has its OWN force-sub channels. The bot must be ADMIN (with "Invite Users") in each of them; it
-# makes a JOIN-REQUEST invite link there, so nobody can join directly: the user sends a request, the bot only REMEMBERS it
-# (it never approves anything - the channel admin does) and the user passes the gate. No own list = the global Force-Sub.
+# Every Autoposter channel has its OWN force-sub channels, added by sending the channel's INVITE LINK (no picker). The bot
+# must be ADMIN in each of them (to check membership). A private (+) link is stored as a join-request link: the user sends a
+# request, the bot only REMEMBERS it (it never approves anything - the channel admin does). No own list = no force-sub.
 FS_MAX = 10
 _TG_LINK = re.compile(r"^https://t\.me/(\+|joinchat/)?[A-Za-z0-9_\-]{4,}$")
 
@@ -239,11 +240,8 @@ async def show_fsub(update, cid: int, msg: str = ""):
         info = (f"STATUS ▸ <b>{onoff(on)}</b> · CHANNELS ▸ <b>{len(chans)}</b>\n"
                 "🔒 = REQUEST LINK (NO DIRECT JOIN) · 🔓 = DIRECT LINK\n\nTAP A CHANNEL TO MANAGE IT.")
     else:
-        g = S.get("fsub_channels") or []
-        info = ("NO OWN CHANNEL YET ▸ THIS CHANNEL USES THE <b>GLOBAL</b> FORCE-SUB "
-                f"({len(g) if S.get('fsub_enabled') else 'OFF'}).\n\n"
-                "ADD A CHANNEL: THE BOT MUST BE <b>ADMIN</b> THERE WITH “INVITE USERS”. "
-                "IT MAKES A JOIN-REQUEST LINK, SO NOBODY CAN JOIN DIRECTLY.")
+        info = ("NO CHANNEL ADDED YET ▸ THIS CHANNEL HAS <b>NO</b> FORCE-SUB.\n\n"
+                "ADD A CHANNEL BY SENDING ITS <b>INVITE LINK</b>. THE BOT MUST BE <b>ADMIN</b> THERE.")
     await show(update, f"{msg}🔔 <b>FORCE-SUB</b> — {html.escape(ch['title'])}\n\n{info}", M(rows))
 
 
@@ -292,33 +290,84 @@ async def a_apfsadd(update, context, args):
         await show_fsub(update, cid, f"⚠️ MAX {FS_MAX} CHANNELS.\n\n")
         return
     context.user_data["ap_cid"] = cid
-    await ask_chat(update, context, "ap_fsadd",
-                   "➕ <b>ADD FORCE-SUB CHANNEL</b>\n\nCHOOSE THE CHANNEL THIS CHANNEL'S USERS MUST JOIN.\n"
-                   "THE BOT MUST BE ADMIN THERE (INVITE USERS).")
+    context.user_data.pop("ap_fs_link", None)
+    await ask(update, context, "ap_fsadd",
+              "➕ <b>ADD FORCE-SUB CHANNEL</b>\n\nSEND THE <b>INVITE LINK</b> OF THE CHANNEL THIS CHANNEL'S USERS MUST JOIN.\n"
+              "<code>https://t.me/+xxxx</code> OR <code>https://t.me/username</code>\n\n"
+              "THE BOT MUST BE <b>ADMIN</b> IN THAT CHANNEL (TO CHECK WHO JOINED).")
+
+
+def _fs_norm_link(text: str):
+    """(link, username) from a pasted t.me link. username is set only for a PUBLIC link (https://t.me/name)."""
+    t = (text or "").strip()
+    t = re.sub(r"^(?:https?://)?(?:www\.)?(?:t|telegram)\.me/", "https://t.me/", t, flags=re.I)
+    t = t.split("?")[0].rstrip("/")
+    if not _TG_LINK.match(t):
+        return None, None
+    tail = t[len("https://t.me/"):]
+    if tail.startswith("+") or tail.lower().startswith("joinchat/"):
+        return t, None
+    return t, tail
+
+
+async def _fs_save(update, context, cid: int, chat, link: str, req: bool):
+    chans, _ = await db.ap_fsub(cid)
+    msg = update.effective_message
+    if _fs_find(chans, chat.id) is not None:
+        context.user_data.pop("state", None)
+        await msg.reply_text("ℹ️ ALREADY IN THE LIST.", reply_markup=M([[U("🔔 Force-Sub", f"adm:apfs:{cid}")]]))
+        return
+    chans.append({"id": chat.id, "title": chat.title or str(chat.id), "link": link, "req": req})
+    await db.ap_set(cid, fsub=chans)
+    for k in ("state", "ap_fs_link"):
+        context.user_data.pop(k, None)
+    await msg.reply_text(
+        f"✅ ADDED <b>{html.escape(chat.title or '')}</b> ▸ {'🔒 REQUEST LINK' if req else '🔓 DIRECT LINK'}.",
+        reply_markup=M([[U("🔔 Force-Sub", f"adm:apfs:{cid}"), U("📺 Channel", f"adm:apc:{cid}")]]))
 
 
 @state("ap_fsadd")
 async def st_ap_fsadd(update, context):
+    msg = update.effective_message
     cid = context.user_data.get("ap_cid")
-    chat = await resolve_channel(update, context, need_post=False)      # also checks: the bot is ADMIN there
-    if not chat or cid is None:
+    if cid is None:
         return
-    chans, _ = await db.ap_fsub(cid)
-    if _fs_find(chans, chat.id) is not None:
-        context.user_data.pop("state", None)
-        await update.effective_message.reply_text(
-            "ℹ️ ALREADY IN THE LIST.", reply_markup=M([[U("🔔 Force-Sub", f"adm:apfs:{cid}")]]))
-        return
-    link, why = await _fs_link(context.bot, chat.id, request=True)
+    link, username = _fs_norm_link(msg.text or "")
     if not link:
-        await update.effective_message.reply_text(f"⚠️ {why}", reply_markup=K.cancel())
+        await msg.reply_text("⚠️ SEND THE INVITE LINK, LIKE <code>https://t.me/+xxxx</code>.", reply_markup=K.cancel())
         return
-    chans.append({"id": chat.id, "title": chat.title or str(chat.id), "link": link, "req": True})
-    await db.ap_set(cid, fsub=chans)
-    context.user_data.pop("state", None)
-    await update.effective_message.reply_text(
-        f"✅ ADDED <b>{html.escape(chat.title or '')}</b> ▸ 🔒 REQUEST LINK (NO DIRECT JOIN).",
-        reply_markup=M([[U("🔔 Force-Sub", f"adm:apfs:{cid}"), U("📺 Channel", f"adm:apc:{cid}")]]))
+    if username:                                   # public link: the channel can be found from its username
+        try:
+            chat = await context.bot.get_chat("@" + username)
+            ok, why = await bot_admin_status(context.bot, chat.id, False)
+        except TelegramError as e:
+            await msg.reply_text(f"⚠️ CANNOT ACCESS THIS CHANNEL ▸ <code>{esc(str(e)[:80])}</code>\nADD THE BOT AS ADMIN AND SEND THE LINK AGAIN.",
+                                 reply_markup=K.cancel())
+            return
+        if not ok:
+            await msg.reply_text(f"⚠️ {why}", reply_markup=K.cancel())
+            return
+        await CH.remember(chat)
+        await _fs_save(update, context, cid, chat, link, req=False)
+        return
+    # private invite link: Telegram does not tell the bot which channel it belongs to -> ask for the channel once
+    context.user_data["ap_fs_link"] = link
+    context.user_data["state"] = "ap_fsid"
+    await msg.reply_text("✅ LINK RECEIVED.\n\nNOW <b>FORWARD ANY POST</b> OF THAT CHANNEL HERE, OR SEND ITS <b>ID</b> "
+                         "(<code>-100…</code>). THE BOT MUST BE ADMIN THERE.", reply_markup=K.cancel())
+
+
+@state("ap_fsid")
+async def st_ap_fsid(update, context):
+    cid, link = context.user_data.get("ap_cid"), context.user_data.get("ap_fs_link")
+    if cid is None or not link:
+        context.user_data.pop("state", None)
+        await update.effective_message.reply_text("⚠️ SESSION EXPIRED. START AGAIN.", reply_markup=K.back(f"apfs:{cid}" if cid else "ap"))
+        return
+    chat = await resolve_channel(update, context, need_post=False)      # also checks: the bot is ADMIN there
+    if not chat:
+        return
+    await _fs_save(update, context, cid, chat, link, req=True)
 
 
 @action("apfsmode")

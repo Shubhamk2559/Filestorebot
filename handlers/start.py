@@ -2,7 +2,7 @@
 handlers/start.py
 The ONLY typed command: /start.
   admin, no token  -> admin panel
-  user, no token   -> start image + caption + join buttons + "Try Again / Verify"
+  user, no token   -> join screen (channel buttons + "Verify")
   with token       -> force-sub check -> deliver files (or show the join screen)
 Also: the "✅ I've Joined" / "Verify" callback and the file delivery routine.
 """
@@ -27,6 +27,10 @@ from utils.ui import esc, head, hl
 from utils.membership import channels_for, get_missing
 
 log = logging.getLogger(__name__)
+GATE_TEXT = (
+    "👋 <b>HELLO {mention}</b>\n\n"
+    "JOIN ALL CHANNELS BELOW, THEN TAP <b>VERIFY</b>."
+)
 USER_GONE = ("blocked", "deactivated", "can't initiate", "user is deleted")
 
 COOLDOWN_SECONDS = 5          # gap between two link opens per user (admins exempt)
@@ -62,7 +66,7 @@ async def handle_token(context, user, chat_id: int, token: str):
     link = await db.get_link(token)
     missing = []
     if link and not is_admin(user.id):   # admins bypass force-subscribe
-        # the force-sub list of the Autoposter channel this link / bot belongs to (own list, else the global one)
+        # the force-sub list of the Autoposter channel this link / bot belongs to (own list only)
         cid = _chan_of_bot(context.bot)
         if cid is None:
             cid = link.get("chan")
@@ -96,28 +100,17 @@ async def _handoff(bot, user, chat_id: int, link: dict) -> bool:
 
 # ------------------------------------------------------------------ join screen
 async def send_gate(context, user, chat_id: int, token: str = "", missing=None, cid=None):
-    """Start image + caption + channel buttons + custom buttons + verify button.
-    cid = Autoposter channel (decides the force-sub list); None -> the channel of this bot, else the global list."""
+    """Join screen: fixed greeting + channel buttons + verify button.
+    cid = Autoposter channel (decides the force-sub list); None -> the channel of this bot, else no force-sub."""
     if missing is not None:
         channels = missing
     else:
         channels = await channels_for(cid if cid is not None else _chan_of_bot(context.bot))
     rows = grid([url_btn(f"📢 {ch['title'][:28]}", ch["link"], raw=True) for ch in channels])
-    rows += [[url_btn(t, u, raw=True) for t, u in custom_row] for custom_row in S.get("custom_buttons")]
     rows.append([ub("✅ Verify" if token else "🔄 Verify", f"chk:{token}")])
     rows += SUP.row(token)
 
-    caption = render_caption(S.get("start_caption"), user)
-    markup = kb(rows)
-    image = S.get("start_image")
-    if image:
-        try:
-            await call(context.bot.send_photo, chat_id, image, caption=caption,
-                       reply_markup=markup, parse_mode=ParseMode.HTML)
-            return
-        except BadRequest as e:  # bad file_id / caption too long -> fall back to text
-            log.warning("Start image failed: %s", e)
-    await call(context.bot.send_message, chat_id, caption, reply_markup=markup,
+    await call(context.bot.send_message, chat_id, render_caption(GATE_TEXT, user), reply_markup=kb(rows),
                parse_mode=ParseMode.HTML)
 
 
@@ -190,14 +183,6 @@ async def _copy_one(bot, chat_id, from_chat, mid, protect, caption, safe=False):
                 continue
             raise
     return await bot.copy_message(**kw)
-
-
-def _caption_override():
-    """None = keep original caption, "" = remove it, text = custom HTML caption."""
-    custom = S.get("custom_caption")
-    if custom:
-        return custom
-    return "" if S.get("remove_caption") else None
 
 
 async def _limit_reached(bot, chat_id: int):
@@ -277,15 +262,15 @@ async def _deliver(bot, chat_id: int, link: dict) -> int:
 
 
 async def deliver_forward(bot, chat_id: int, link: dict, channel: dict) -> int:
-    protect, base_caption = S.get("protect"), _caption_override()
+    protect = S.get("protect")
     caps = await db.caption_overrides(link["ids"])   # original captions; the hidden backup code is never sent
     sent, skipped, files = [], 0, 0
 
     for mid in link["ids"]:
-        caption = base_caption if base_caption is not None else caps.get(mid)
+        caption = caps.get(mid)
         try:
             m = await _copy_one(bot, chat_id, channel["id"], mid, protect, caption,
-                                safe=base_caption is None and mid in caps)
+                                safe=mid in caps)
             sent.append(m.message_id)
             files += 1
         except Forbidden as e:

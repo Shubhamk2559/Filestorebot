@@ -48,19 +48,15 @@ Put your own reverse proxy (nginx/Caddy, `proxy_buffering off`) in front of port
 ## 3. First-time setup (inside Telegram)
 1. Create a **private channel** for storage and add the bot as **admin** (Post Messages).
 2. Send `/start` as the owner -> Admin Panel -> **Database Channel** -> forward any message from that channel.
-3. Add your force-sub channels (bot must be admin in each). Done - send any file to get a link.
+3. Done - send any file to get a link. (Force-sub is set per Autoposter channel.)
 
 ## 4. Panel buttons
 - **Create Batch** - *Send files* then **Done** = one link for all; or forward the **first + last** post from the DB channel.
 - **My Links** - list, view views/count, **Revoke** any link (owner sees all links).
 - **Database Channel** - forward a message from it / send ID / @username; bot verifies admin rights.
-- **Force-Sub** - add/remove channels (public or private), reorder with up/down, enable/disable.
-- **Per-channel Force-Sub** (Autoposter -> channel -> 🔔 Force-Sub) - every Autoposter channel has its OWN force-sub channels. Make the bot **admin** (with *Invite Users*) in each one: it creates a **join-request invite link**, so nobody can join directly. A user who sends the request passes the gate; the bot only remembers the request and **never approves it** (the channel admin does). Per channel: add / remove / reorder, 🔒 request or 🔓 direct link, new link, paste your own link, ON / OFF. A channel without its own list uses the global Force-Sub above.
+- **Per-channel Force-Sub** (Autoposter -> channel -> 🔔 Force-Sub) - every Autoposter channel has its OWN force-sub channels. Add a channel by **sending its invite link** (`https://t.me/+xxxx` or `https://t.me/username`) - no picker. For a private link the bot then asks you to forward a post of that channel (or send its ID) once. The bot must be **admin** there to check who joined. A user who sent a join request through the link passes the gate; the bot only remembers the request and **never approves it** (the channel admin does). Per channel: add / remove / reorder, 🔒 request or 🔓 direct link, new link, paste your own link, ON / OFF. A channel without its own list uses the global Force-Sub above.
 - The old *Join Requests* auto-approver has been removed.
-- **Start Image / Caption** - photo + HTML text; placeholders `{first_name}`, `{mention}`.
-- **Join Buttons** - channel buttons are automatic; add custom ones as `Text - URL` (`|` for same row).
 - **Auto-Delete** - Off / 5 / 10 / 30 min (survives restarts). **Protect Content** - blocks forwarding/saving.
-- **File Caption** - custom caption, or strip the original caption.
 - **Broadcast** - send/forward a message, confirm, watch live progress (flood-safe).
 - **Stats** - users, files, links, banned, blocked. **Ban/Unban** - forward a message or send an ID.
 - **Admins** (owner only) - add/remove by forwarded message or ID. **Reset** - defaults (keeps admins + DB channel).

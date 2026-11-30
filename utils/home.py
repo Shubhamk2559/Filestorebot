@@ -11,8 +11,7 @@ utils/home.py - landing page served at https://<your-domain>/
               1) HOME_CHANNEL in .env           ->  https://t.me/yourchannel
                  (HOME_CHANNEL_NAME = text shown for it, optional)
               2) the first entry of HOME_CHANNELS in .env   ->  Name=https://t.me/xxx;...   (old setting still works)
-              3) the first Force-Sub channel of the panel
-              4) no channel found -> the box is simply not shown
+              3) no channel found -> the box is simply not shown
   * texts   : HOME_TITLE, HOME_TEXT, HOME_BUTTON in .env (all optional)
 """
 import html
@@ -58,15 +57,6 @@ def _channel(bot=None):
             if u.strip():
                 url, name = u.strip(), name or n.strip()
                 break
-    if not url:
-        try:
-            from database.db import settings as S
-            for c in S.get("fsub_channels") or []:
-                if (c.get("link") or "").strip():
-                    url, name = c["link"].strip(), name or (c.get("title") or "").strip()
-                    break
-        except Exception:
-            pass
     return (name or "Our Channel", url) if url else None
 
 

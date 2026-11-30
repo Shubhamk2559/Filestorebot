@@ -4,17 +4,14 @@ utils/backup.py - full backup / restore of everything the bot keeps in MongoDB.
 A backup is ONE gzip file (or several small parts when the data is big, because the Bot API can only
 download files up to 20 MB). It contains:
     settings, users, links, files (caption codes), autoposter channels + posts
-    + the Start Image itself (Telegram file ids are bot-specific, so the picture is saved, not the id)
 It never contains BOT_TOKEN or MONGO_URI - keep your .env safe separately.
 
 File format (gzip, one JSON object per line):
     {"t":"fsb-backup","v":1,"id":..,"created":..,"bot":..}      first line
-    {"t":"asset","name":"start_image","b64":..}                 optional
     {"t":"doc","c":"<collection>","d":{...}}                    one per MongoDB document
     {"t":"end","id":..,"part":1,"of":1}                         last line (proves the file is complete)
 """
 import asyncio
-import base64
 import datetime as dt
 import gzip
 import html
@@ -68,19 +65,6 @@ class _Part:
         return b"".join(self._chunks)
 
 
-async def _start_image(bot):
-    """The Start Image as base64 (None if not set / not downloadable)."""
-    fid = S.get("start_image")
-    if not fid:
-        return None
-    try:
-        f = await bot.get_file(fid)
-        return base64.b64encode(bytes(await f.download_as_bytearray())).decode()
-    except Exception as e:
-        log.warning("Backup: start image could not be downloaded: %s", e)
-        return None
-
-
 async def build_backup(bot):
     """-> ([(filename, gz_bytes), ...], {collection: count}, header)"""
     me = await bot.get_me()
@@ -91,9 +75,6 @@ async def build_backup(bot):
             "db_name": config.DB_NAME, "base_url": config.BASE_URL}
     parts, counts = [], {}
     cur = _Part(head)
-    img = await _start_image(bot)
-    if img:
-        cur.add(_line({"t": "asset", "name": "start_image", "b64": img}))
     for name in COLLECTIONS:
         n = 0
         async for d in db.db[name].find({}):
@@ -112,7 +93,6 @@ async def build_backup(bot):
         data = p.finish({"t": "end", "id": bid, "part": i, "of": total})
         suffix = "" if total == 1 else f"-p{i}of{total}"
         out.append((f"{FILE_PREFIX}{now:%Y%m%d-%H%M}-{bid}{suffix}{FILE_SUFFIX}", data))
-    head["has_image"] = bool(img)
     return out, counts, head
 
 
@@ -218,34 +198,6 @@ async def _restore_collection(name: str, items: list, mode: str):
                 await col.bulk_write(ops, ordered=False)
 
 
-async def _file_id_ok(bot, fid) -> bool:
-    try:
-        await bot.get_file(fid)
-        return True
-    except Exception:
-        return False
-
-
-async def _restore_start_image(bot, chat_id: int, b64, mode: str) -> str:
-    """File ids belong to ONE bot: upload the saved picture again so the NEW bot gets its own file id."""
-    cur = S.get("start_image")
-    if mode == "merge" and cur and await _file_id_ok(bot, cur):
-        return "KEPT"
-    if not b64:
-        if mode == "full" or cur:
-            await S.set("start_image", None)
-        return "NOT IN BACKUP"
-    try:
-        m = await call(bot.send_photo, chat_id, photo=io.BytesIO(base64.b64decode(b64)),
-                       caption="🖼 START IMAGE RESTORED.")
-        await S.set("start_image", m.photo[-1].file_id)
-        return "RESTORED"
-    except TelegramError as e:
-        log.warning("Start image restore failed: %s", e)
-        await S.set("start_image", None)
-        return "FAILED, SET IT AGAIN"
-
-
 async def check_access(bot) -> list:
     """Chats the (new) bot cannot use yet - it has to be added there as admin."""
     me = await bot.get_me()
@@ -253,8 +205,6 @@ async def check_access(bot) -> list:
     ch = S.get("db_channel")
     if ch:
         targets.append(("DB Channel", ch["id"], ch.get("title"), True))
-    for c in S.get("fsub_channels"):
-        targets.append(("Force-Sub", c["id"], c.get("title"), False))
     for c in await db.ap_list_channels():
         targets.append(("Autoposter", c["_id"], c.get("title"), True))
         for f in c.get("fsub") or []:                  # the own force-sub channels of this Autoposter channel
@@ -298,7 +248,6 @@ async def restore(bot, chat_id: int, parts: list, mode: str) -> str:
     await S.load()
     from utils import chanbots
     await chanbots.runtime.reload()              # channel bots (tokens are inside ap_channels) follow the restored database
-    img = await _restore_start_image(bot, chat_id, data["assets"].get("start_image"), mode)
     problems = await check_access(bot)
 
     ap_ch, ap_posts = len(docs["ap_channels"]), len(docs["ap_posts"])
@@ -306,8 +255,7 @@ async def restore(bot, chat_id: int, parts: list, mode: str) -> str:
             f"👥 USERS ▸ <b>{len(docs['users'])}</b>\n"
             f"🔗 LINKS ▸ <b>{len(docs['links'])}</b>\n"
             f"📁 FILES ▸ <b>{len(docs['files'])}</b>\n"
-            f"📅 AUTOPOSTER ▸ <b>{ap_ch}</b> CHANNELS · <b>{ap_posts}</b> POSTS\n"
-            f"🖼 START IMAGE ▸ <b>{img}</b>")
+            f"📅 AUTOPOSTER ▸ <b>{ap_ch}</b> CHANNELS · <b>{ap_posts}</b> POSTS")
     if problems:
         text += "\n\n⚠️ <b>ACTION NEEDED</b>\n" + "\n".join(f"• {p}" for p in problems)
         text += "\n\nADD THE BOT AS ADMIN THERE, THEN EVERYTHING WORKS AS BEFORE."

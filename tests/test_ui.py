@@ -73,8 +73,6 @@ from database import db  # noqa: E402
 from database.db import settings as S  # noqa: E402
 
 S._data = __import__("copy").deepcopy(db.DEFAULTS)
-S._data["fsub_channels"] = [{"id": -1001, "title": "My Mixed-Case Channel", "link": "https://t.me/x"},
-                            {"id": -1002, "title": "Second", "link": "https://t.me/y"}]
 S._data["admins"] = [42]
 S._data["db_channel"] = {"id": -100, "title": "Store Chan"}
 S.set = AsyncMock()          # no database in the tests
@@ -145,10 +143,10 @@ def check_markup(name, markup):
 
 async def screens():
     # (action, args) pairs that render without a database
-    plan = [("home", []), ("settings", []), ("users", []), ("monet", []), ("servers", []), ("fsub", []),
-            ("fsubch", ["-1001"]), ("btns", []), ("autodel", []), ("autodel", ["10"]), ("protect", []),
-            ("fcap", []), ("reset", []), ("simg", []), ("scap", []), ("admins", []), ("batch", []), ("ads", []),
-            ("bk", []), ("fsubup", ["-1002"]), ("fsubtoggle", [])]
+    plan = [("home", []), ("settings", []), ("users", []), ("monet", []), ("servers", []),
+            ("autodel", []), ("autodel", ["10"]), ("protect", []),
+            ("reset", []), ("admins", []), ("batch", []), ("ads", []),
+            ("bk", [])]
     for name, args in plan:
         for owner in (True, False):
             u, sent = fake_update(owner)
@@ -161,21 +159,11 @@ async def screens():
                 head = text.split("\n")[0]
                 plain = re.sub(r"<[^>]+>", "", head)
                 letters = re.sub(r"[^A-Za-z]", "", plain.split(" — ")[0].split("▸")[0])
-                if name not in ("fsubch", "fsubup") and "<b>" in head:
+                if "<b>" in head:
                     check(letters.upper() == letters, f"{name}: heading not CAPS: {head}")
                 if mk:
                     check_markup(f"{name}{args}", mk)
-                    for _, b in all_buttons(mk):
-                        if b.text.startswith("📢 My Mixed"):
-                            pass
-    # owner names must keep case
-    u, sent = fake_update()
-    await admin.ACTIONS["fsub"](u, ctx(), [])
-    texts = [b.text for _, b in all_buttons(sent.items[-1][1])]
-    check(any("My Mixed-Case Channel" in t for t in texts), "channel name was upper-cased in Force-Sub list")
-    u, sent = fake_update()
-    await admin.ACTIONS["fsubch"](u, ctx(), ["-1001"])
-    check("My Mixed-Case Channel" in sent.items[-1][0], "channel name was upper-cased on its detail screen")
+
 
 
 def static_menus():
@@ -212,21 +200,6 @@ def callbacks_everywhere():
         check(a in admin.ACTIONS, f"source references adm:{a} but it is not registered")
 
 
-async def state_prompts():
-    """State handlers reject bad input with a warning that keeps CANCEL."""
-    c = ctx()
-    u, sent = fake_update()
-    u.effective_message.text = "no dash here"
-    await admin.STATES["btns"](u, c)
-    check(sent.items and "MISSING" in sent.items[-1][0] and sent.items[-1][1].inline_keyboard[0][0].callback_data == "adm:cancel",
-          "btns state: bad input did not warn with CANCEL")
-    u, sent = fake_update()
-    u.effective_message.text = "Join - https://example.com | Two - https://e.org"
-    c = ctx()
-    await admin.STATES["btns"](u, c)
-    check("SAVED <b>2</b>" in sent.items[-1][0] and "state" not in c.user_data, "btns state: good input not accepted")
-
-
 async def broadcast_live():
     """run_broadcast fills the `live` dict the web panel polls, and ends with a BACK button."""
     async def ids():
@@ -258,7 +231,6 @@ async def run():
     selftest()
     await broadcast_live()
     await screens()
-    await state_prompts()
 
 
 static_menus()

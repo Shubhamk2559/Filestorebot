@@ -79,12 +79,9 @@ def main_panel(owner: bool):
 
 def settings_panel(owner: bool = False):
     items = [
-        ("📡 DB Channel", "adm:dbch"), ("🔔 Force-Sub", "adm:fsub"),
-        ("🖼 Start Image", "adm:simg"), ("📝 Start Caption", "adm:scap"),
-        ("🔘 Join Buttons", "adm:btns"), ("⏱ Auto-Delete", "adm:autodel"),
-        ("🛡 Protect", "adm:protect"),
-        ("📊 Daily Limit", "adm:dlimit"),
-        ("🏷 File Caption", "adm:fcap"),
+        ("📡 DB Channel", "adm:dbch"),
+        ("⏱ Auto-Delete", "adm:autodel"),
+        ("🛡 Protect", "adm:protect"), ("📊 Daily Limit", "adm:dlimit"),
         ("🌐 Site Channel", "adm:hch"),
     ]
     if owner:
