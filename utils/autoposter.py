@@ -381,7 +381,9 @@ async def send_post(bot, chat_id: int, post: dict, mark: bool = True):
     return None
 
 
-ALBUM_BTN_TEXT = "👇"          # Telegram cannot attach a button to an album -> the button goes in a small message right below it
+ALBUM_BTN_TEXT = "👇"          # default. Telegram cannot attach a button to an album -> the button goes in a small message
+ALBUM_BLANK = "\u2800"         # invisible text (Telegram refuses an empty message)
+ALBUM_TXT_MAX = 20             # right below it; the text is set per channel from the admin panel (Caption -> Album Emoji)
 
 
 async def _send_album_thumb(bot, chat_id: int, channel: dict, ch: dict, post: dict, kb):
@@ -405,7 +407,7 @@ async def _send_album_thumb(bot, chat_id: int, channel: dict, ch: dict, post: di
         except TelegramError:
             log.exception("Album caption could not be set (chat %s)", chat_id)
     try:
-        await call(bot.send_message, chat_id, ALBUM_BTN_TEXT, reply_markup=kb)
+        await call(bot.send_message, chat_id, ch.get("album_txt") or ALBUM_BTN_TEXT, reply_markup=kb)
     except TelegramError:
         log.exception("Album button could not be sent (chat %s)", chat_id)
     return None

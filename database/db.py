@@ -754,7 +754,7 @@ async def bot_stat_sum(key, days: int = 0) -> dict:
 
 
 # Settings that are the SAME for every channel of a share group (only the timings / ON-OFF stay per channel).
-GROUP_SHARED = ("cap_tpl", "btn", "btn_img", "btn_vid", "fthumb", "ads_n", "cost", "loop")
+GROUP_SHARED = ("cap_tpl", "btn", "btn_img", "btn_vid", "fthumb", "album_txt", "ads_n", "cost", "loop")
 GROUP_GAP_DAYS = 7          # a post that went to one channel of a group may not go to ANY channel of it again within this
 
 

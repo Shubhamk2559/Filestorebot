@@ -50,11 +50,11 @@ bot.copy_messages = AsyncMock(return_value=[NS(message_id=90), NS(message_id=91)
 bot.edit_message_caption = AsyncMock()
 bot.send_message = AsyncMock()
 post = {"_id": "P", "thumb_token": "TOK", "thumb_n": 3, "cap": "own caption"}
-err = asyncio.run(AP._send_album_thumb(bot, -200, {"id": -100}, {"cap_tpl": "FIXED"}, post, "KB"))
+err = asyncio.run(AP._send_album_thumb(bot, -200, {"id": -100}, {"cap_tpl": "FIXED", "album_txt": "🔥"}, post, "KB"))
 assert err is None
 assert bot.copy_messages.await_args.args == (-200, -100, [10, 11, 12]) and bot.copy_messages.await_args.kwargs["remove_caption"]
 assert bot.edit_message_caption.await_args.args == (-200, 90) and bot.edit_message_caption.await_args.kwargs["caption"] == "FIXED"
-assert bot.send_message.await_args.kwargs["reply_markup"] == "KB"
+assert bot.send_message.await_args.kwargs["reply_markup"] == "KB" and bot.send_message.await_args.args[1] == "🔥"
 # missing thumbnail copy -> error, nothing posted
 db.thumb_msg_id = AsyncMock(return_value=None)
 bot.copy_messages.reset_mock()

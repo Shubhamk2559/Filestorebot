@@ -684,6 +684,7 @@ async def show_cb(update, cid: int, note: str = ""):
                   [U("🖼 Thumbnail", f"adm:apthumb:{cid}"), U("🎬 Duo Buttons", f"adm:appbtn:{cid}")],
                   [U("🌐 Imgbb Keys", f"adm:apimg:{cid}"), U("📰 TG Title", f"adm:aptgt:{cid}")],
                   [U("🔢 Post No", f"adm:appno:{cid}"), U("📆 Spacing", f"adm:apgap:{cid}")],
+                  [U("👇 Album Emoji", f"adm:apalb:{cid}")],
                   [U("♻️ Reset", f"adm:apcbr:{cid}")],
                   [U("🔙 Back", f"adm:apc:{cid}")]]))
 
@@ -696,7 +697,7 @@ async def a_apcb(update, context, args):
 @action("apcbr")
 async def a_apcbr(update, context, args):
     cid = int(args[0])
-    await db.ap_set(cid, cap_tpl="", btn="", btn_img="", btn_vid="", fthumb="")
+    await db.ap_set(cid, cap_tpl="", btn="", btn_img="", btn_vid="", fthumb="", album_txt="")
     await show_cb(update, cid, "♻️ RESET DONE.\n\n")
 
 
@@ -754,6 +755,34 @@ async def st_ap_btn(update, context):
     await db.ap_set(cid, btn="" if txt == "-" else txt)
     context.user_data.pop("state", None)
     await _saved(msg, cid, "✅ BUTTON SAVED.")
+
+
+@action("apalb")
+async def a_apalb(update, context, args):
+    cid = int(args[0])
+    ch = await db.ap_get_channel(cid) or {}
+    context.user_data["ap_cid"] = cid
+    now = ch.get("album_txt")
+    shown = "<i>INVISIBLE</i>" if now is not None and now.strip(" \u2800") == "" and now != "" else html.escape(now or AP.ALBUM_BTN_TEXT)
+    await ask(update, context, "ap_alb",
+              f"👇 <b>ALBUM EMOJI</b>\n\nNOW: <b>{shown}</b>\n\n"
+              "WHEN A POST HAS AN ALBUM THUMBNAIL, THE BUTTON COMES IN A SMALL MESSAGE BELOW IT.\n"
+              f"SEND THE EMOJI / TEXT FOR THAT MESSAGE (MAX {AP.ALBUM_TXT_MAX} CHARS).\n"
+              "SEND <code>blank</code> FOR AN INVISIBLE ONE, <code>-</code> FOR DEFAULT.")
+
+
+@state("ap_alb")
+async def st_ap_alb(update, context):
+    msg = update.effective_message
+    cid = context.user_data.get("ap_cid")
+    txt = (msg.text or "").strip()
+    if not txt or cid is None or len(txt) > AP.ALBUM_TXT_MAX:
+        await msg.reply_text(f"⚠️ SEND AN EMOJI / TEXT UP TO {AP.ALBUM_TXT_MAX} CHARS.", reply_markup=K.cancel())
+        return
+    val = "" if txt == "-" else AP.ALBUM_BLANK if txt.lower() == "blank" else txt
+    await db.ap_set(cid, album_txt=val)
+    context.user_data.pop("state", None)
+    await _saved(msg, cid, "✅ ALBUM EMOJI SAVED.")
 
 
 @action("apthumb")
