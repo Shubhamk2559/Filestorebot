@@ -47,35 +47,3 @@ MONGO_LIMIT_MB = float(os.getenv("MONGO_LIMIT_MB", "512"))
 FAMGATEWAY_API_KEY = os.getenv("FAMGATEWAY_API_KEY", "").strip()
 FAMGATEWAY_SECRET = os.getenv("FAMGATEWAY_SECRET", "").strip()
 FAMGATEWAY_URL = os.getenv("FAMGATEWAY_URL", "https://famgateway.in").strip().rstrip("/")
-
-
-# ---- Shortener + Blog verification (utils/blogverify.py). Secrets live ONLY here (never in MongoDB, never logged).
-def _flag(name: str, default: bool) -> bool:
-    v = os.getenv(name, "").strip().lower()
-    return default if not v else v not in ("0", "false", "no", "off")
-
-
-def _num(name: str, default: float) -> float:
-    try:
-        v = float(os.getenv(name, "") or default)
-        return v if v > 0 else default
-    except ValueError:
-        return default
-
-
-# master switch / kill switch: false = the method is OFF whatever the panel says (needs a restart)
-VERIFY_METHOD_ENABLED = _flag("VERIFY_METHOD_ENABLED", True)
-VERIFY_VALIDITY_HOURS = _num("VERIFY_VALIDITY_HOURS", 24)       # default; Panel -> Blog Verify -> Validity can override it
-TOKEN_TTL_MINUTES = int(_num("TOKEN_TTL_MINUTES", 30))          # how long one verification link stays valid
-
-BLOG_API_URL = os.getenv("BLOG_API_URL", "").strip().rstrip("/")       # e.g. https://instatime.online/api
-BLOG_API_KEY = os.getenv("BLOG_API_KEY", "").strip()
-BLOG_VERIFY_URL = os.getenv("BLOG_VERIFY_URL", "").strip().rstrip("/")  # optional; default = <origin of BLOG_API_URL>/verify
-BLOG_CONSUME = _flag("BLOG_CONSUME", False)                             # also call the OPTIONAL POST /tokens/<token>/consume
-
-SHORTENER_API_URL = os.getenv("SHORTENER_API_URL", "").strip()
-SHORTENER_API_KEY = os.getenv("SHORTENER_API_KEY", "").strip()
-SHORTENER_KEY_PARAM = os.getenv("SHORTENER_KEY_PARAM", "api").strip() or "api"        # GPLinks style: ?api=KEY&url=LONG
-SHORTENER_URL_PARAM = os.getenv("SHORTENER_URL_PARAM", "url").strip() or "url"
-SHORTENER_RESPONSE_FIELD = os.getenv("SHORTENER_RESPONSE_FIELD", "shortenedUrl").strip()  # JSON field with the short link
-SHORTENER_EXTRA_PARAMS = os.getenv("SHORTENER_EXTRA_PARAMS", "format=json").strip()      # extra query string, "" = none

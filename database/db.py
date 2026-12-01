@@ -14,9 +14,6 @@ Collections
   ap_bot_users    users of every CHANNEL BOT (one own bot per Autoposter channel, utils/chanbots.py)
   bot_stats       per-bot daily numbers (main bot + every channel bot): earnings, ads, views ... (UTC day)
   join_reqs       pending join requests of the Autoposter channels' force-sub channels (only REMEMBERED, never approved by the bot)
-  bv_tokens       Shortener + Blog verification sessions (utils/blogverify.py): uid, link, blog_token, short, status pending/completed/expired
-  bv_verified     _id=user id, until = verified until (auto-clean)
-  bv_meta         circuit breaker, owner-notice throttle, counters - shared by every server
 """
 import copy
 import datetime as dt
@@ -62,9 +59,6 @@ stats_col = db["daily_stats"]         # _id="YYYY-MM-DD" (IST): views, gates, im
 bot_users_col = db["ap_bot_users"]    # _id="<chan>:<uid>", chan, uid, joined - who started a channel bot
 join_reqs_col = db["join_reqs"]       # _id="<chat>:<uid>", chat, uid, expire_at - a user who sent a join request to a force-sub channel
 bot_stats_col = db["bot_stats"]       # _id="<bot key>:<YYYY-MM-DD UTC>", key ("main" or channel id), day, rev, imp, clk, views ...
-bv_col = db["bv_tokens"]              # Shortener + Blog verification sessions (utils/blogverify.py)
-bvv_col = db["bv_verified"]           # _id=user id, until=<epoch>, expire_at (auto-clean): who is verified right now
-bvm_col = db["bv_meta"]               # "health" (circuit breaker), "counters", "n:<key>" (owner-notice throttle)
 prem_col = db["premium_orders"]       # Premium orders (FamGateway UPI): _id=our order id, uid, plan, price, status pending/paid/expired
 
 # A user can open at most this many links per day (admins are exempt). One link = 1 count, all its files are sent.
@@ -110,11 +104,9 @@ DEFAULTS = {
     "prem_secret": "",            # FamGateway Secret key for webhook signatures (optional, API key is accepted too)
     "prem_unlimited": True,       # Premium members also skip the daily link limit
     "prem_last_webhook": 0,       # time of the last verified FamGateway webhook
-    # ---- Shortener + Blog verification (utils/blogverify.py). API keys / URLs are env-only (config.py), never stored here.
-    "bv_enabled": False,          # use this method (also needs VERIFY_METHOD_ENABLED not false + all API env vars)
-    "bv_validity_h": 0,           # hours a user stays verified (0 = VERIFY_VALIDITY_HOURS from .env)
-    "bv_tutorial": "",            # "How to verify" button link ("" = no button)
-    "bv_admin_test": False,       # show the verification to admins too (for testing)
+    # ---- Message Editor (utils/msgedit.py): owner-edited texts of every message the bot sends
+    "msg_on": True,               # master switch: OFF = every message is original again (edits are kept)
+    "msg_overrides": {},          # {message id: {"t": new text, "o": original, "f": file, "ts", "by"}}
     # ---- Backup (utils/backup.py)
     "auto_backup": True,          # send a backup file to the owner every 24 h
     "bk_last": 0,                 # time of the last backup
@@ -153,8 +145,7 @@ class SettingsCache:
                                                  "support_token", "support_username", "support_enabled", "support_group",
                                                  "support_in_posts", "support_btn", "home_channel",
                                                  "prem_enabled", "prem_plans", "prem_api_key", "prem_secret", "prem_unlimited",
-                                                 "prem_last_webhook",
-                                                 "bv_enabled", "bv_validity_h", "bv_tutorial", "bv_admin_test")):
+                                                 "prem_last_webhook", "msg_on", "msg_overrides")):
         """Restore defaults but keep admins and the database channel."""
         kept = {k: self._data.get(k) for k in keep}
         fresh = copy.deepcopy(DEFAULTS)
@@ -181,11 +172,6 @@ async def init_db():
     await prem_col.create_index("expire_at", expireAfterSeconds=0)   # unpaid orders clean themselves (paid ones have no expire_at)
     await prem_col.create_index([("uid", 1), ("status", 1)])
     await prem_col.create_index("paid_at")
-    await bv_col.create_index("uid", unique=True, partialFilterExpression={"status": "pending"},
-                              name="bv_one_pending")             # ONE open verification per user, enforced by MongoDB itself
-    await bv_col.create_index([("uid", 1), ("created", -1)])
-    await bv_col.create_index("expire_at", expireAfterSeconds=0)  # sessions are kept 90 days (stats), then clean themselves
-    await bvv_col.create_index("expire_at", expireAfterSeconds=0)
     await bot_users_col.create_index("chan")
     await join_reqs_col.create_index("expire_at", expireAfterSeconds=0)   # remembered requests clean themselves
     await bot_stats_col.create_index([("key", 1), ("day", 1)])

@@ -19,7 +19,6 @@ from database.db import settings as S
 from handlers import admin
 from utils.helpers import call, is_admin, notify_owner, render_caption, retry_seconds
 from utils import ads
-from utils import blogverify
 from utils import chanbots
 from utils import premium
 from utils import support as SUP
@@ -194,7 +193,7 @@ async def _limit_reached(bot, chat_id: int):
 
 
 async def request_access(bot, chat_id: int, link: dict):
-    """Entry point for a user who passed force-subscribe: cooldown -> daily limit -> Blog verify (optional) -> Monetag ad gate -> files."""
+    """Entry point for a user who passed force-subscribe: cooldown -> daily limit -> Monetag ad gate -> files."""
     free = bool(link.get("no_ads"))              # Duo Reel post: the image link is a free preview (no ad, no limit)
     vip = not is_admin(chat_id) and await premium.is_active(chat_id)   # Premium member: no ad gate, no cooldown
     if not is_admin(chat_id) and not vip:
@@ -211,12 +210,8 @@ async def request_access(bot, chat_id: int, link: dict):
         if not free and cost and S.get("ads_enabled") and await db.used_today(chat_id) + cost > db.limit_value():
             await _limit_reached(bot, chat_id)                  # don't make them watch an ad for nothing
             return
-    if not free and not vip:
-        bv = await blogverify.gate(bot, chat_id, link)           # Shortener + Blog method: "sent" = verify message out, "ok" = verified
-        if bv == "sent":
-            return
-        if bv != "ok" and await ads.gate(bot, chat_id, link):   # (old method / fallback) Mini App button sent; files follow after the ad
-            return
+    if not free and not vip and await ads.gate(bot, chat_id, link):   # Mini App button sent; files follow after the ad
+        return
     await deliver(bot, chat_id, link)
 
 

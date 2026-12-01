@@ -72,7 +72,7 @@ def main_panel(owner: bool):
         ("💰 Monetization", "adm:monet"),
     ]
     if owner:
-        items += [("🖥️ Servers", "adm:servers"), ("💾 Backup", "adm:bk")]
+        items += [("🖥️ Servers", "adm:servers"), ("💾 Backup", "adm:bk"), ("✏️ Messages", "adm:me")]
     items += [("⚙️ Settings", "adm:settings"), ("📢 Broadcast", "adm:bc"), ("📊 Statistics", "adm:stats")]
     return kb(grid(items), ub("✖️ Close", "adm:close"))
 
@@ -101,7 +101,6 @@ def monetization_panel(owner: bool):
     items = [("📺 Ads (Monetag)", "adm:ads")]
     if owner:
         items.append(("💎 Premium", "adm:prem"))
-        items.append(("🔗 Blog Verify", "adm:bv"))
         items.append(("📈 Earnings", "adm:an"))
     return kb(grid(items), ub("🔙 Back", "adm:home"))
 

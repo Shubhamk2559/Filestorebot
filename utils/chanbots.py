@@ -94,8 +94,6 @@ class Runtime:
         from handlers import start as H                      # lazy: handlers.start imports utils.ads, which imports this module
         app.add_handler(CommandHandler("start", on_start, filters=private))
         app.add_handler(CallbackQueryHandler(H.check_callback, pattern=r"^chk:"))   # "Verify" / "I've joined"
-        from handlers import blogverify as BVH                # Shortener + Blog verification buttons also work inside a channel bot
-        app.add_handler(CallbackQueryHandler(BVH.callback, pattern=r"^bv:"))
         app.add_handler(MessageHandler(private & ~filters.COMMAND, on_text))
         app.add_error_handler(self._on_error)
         return app
