@@ -202,20 +202,3 @@ Test: add a `₹1` plan, buy it yourself, check 📈 Sales. If a payment is not 
 Logos: built-in simple marks are used; for the official ones copy `phonepe.png gpay.png paytm.png bhim.png cred.png fampay.png amazonpay.png upi.png`
 into `static/logos/` (also .svg / .webp) - picked up automatically.
 Tests: `python3 tests/test_premium.py`
-
-## ✏️ Message Editor (Panel → ✏️ Messages, owner only)
-
-Edit **every text the bot sends** (user messages + the admin panel itself) from Telegram. Buttons are not included.
-
-* **Recent / Browse / Search** – find a message, tap it, **✏️ Edit**, send the new text. Live values (names, numbers, links)
-  appear as `{1}` `{2}` … – keep them where the value should show. Bold/italic from Telegram's formatting works; ALL-CAPS words
-  become the bot's small bold font.
-* **Editor ON/OFF** – OFF shows every original text again (your edits stay saved). A text Telegram refuses (bad HTML) is
-  never sent: the original goes out instead.
-* **📡 Capture** – for 10 minutes also remembers the texts sent to *users*, so they show up under Recent.
-* **📄 Report** – sends `message-edits-*.txt` (readable: where / before / after) and `message-edits-*.json`.
-* **Make it permanent in the code:** `python tools/apply_report.py message-edits-XXXX.json` (dry run) → add `--write`.
-  Afterwards tap **🗑 Reset All** (the code now says the same thing).
-
-How it works: `utils/msgcatalog.py` reads the source at start-up and gives every message text a stable id,
-`utils/msgedit.py` swaps edited texts in right before sending (same idea as `utils/padding.py`). Tests: `tests/test_msgedit*.py`.

@@ -104,9 +104,6 @@ DEFAULTS = {
     "prem_secret": "",            # FamGateway Secret key for webhook signatures (optional, API key is accepted too)
     "prem_unlimited": True,       # Premium members also skip the daily link limit
     "prem_last_webhook": 0,       # time of the last verified FamGateway webhook
-    # ---- Message Editor (utils/msgedit.py): owner-edited texts of every message the bot sends
-    "msg_on": True,               # master switch: OFF = every message is original again (edits are kept)
-    "msg_overrides": {},          # {message id: {"t": new text, "o": original, "f": file, "ts", "by"}}
     # ---- Backup (utils/backup.py)
     "auto_backup": True,          # send a backup file to the owner every 24 h
     "bk_last": 0,                 # time of the last backup
@@ -145,7 +142,7 @@ class SettingsCache:
                                                  "support_token", "support_username", "support_enabled", "support_group",
                                                  "support_in_posts", "support_btn", "home_channel",
                                                  "prem_enabled", "prem_plans", "prem_api_key", "prem_secret", "prem_unlimited",
-                                                 "prem_last_webhook", "msg_on", "msg_overrides")):
+                                                 "prem_last_webhook")):
         """Restore defaults but keep admins and the database channel."""
         kept = {k: self._data.get(k) for k in keep}
         fresh = copy.deepcopy(DEFAULTS)
@@ -440,8 +437,7 @@ async def _drop_posts(found: list, seen: set) -> list:
         await ap_channels_col.update_one({"_id": cid}, {"$pull": {"queue_state.queue": {"$in": ids}}})
     await ap_groups_col.update_many({}, {"$pull": {"queue_state.queue": {"$in": ids}}})
     for p in found:
-        if p.get("thumb_token"):
-            code = make_code(p["thumb_token"], 0)
+        for code in thumb_codes(p):                    # the thumbnail copies (an album thumbnail has several)
             async for d in files_col.find({"code": code}, {"msg_id": 1}):
                 msg_ids.append(d["msg_id"])
             await files_col.delete_many({"code": code})
@@ -806,6 +802,13 @@ async def ap_add_post(cid: int, token: str, thumb_token, seq: int, title: str, c
     })
 
 
+def thumb_codes(post: dict) -> list:
+    """Backup codes of a post's thumbnail copies in the DB channel (1 normally, `thumb_n` for an album thumbnail)."""
+    if not post.get("thumb_token"):
+        return []
+    return [make_code(post["thumb_token"], i) for i in range(max(1, int(post.get("thumb_n") or 1)))]
+
+
 def post_tokens(post: dict) -> list:
     """Every share-link token that belongs to an Autoposter post (1 for classic, 2 for Duo Reel)."""
     return [post["_id"]] + ([post["vtoken"]] if post.get("vtoken") else [])
@@ -855,8 +858,7 @@ async def ap_wipe(cid: int, only_posted: bool = False, links: bool = False):
     else:
         await ap_posts_col.delete_many({"_id": {"$in": [d["_id"] for d in docs]}})
         for d in docs:                                  # thumbnail copies belong to the post only
-            if d.get("thumb_token"):
-                code = make_code(d["thumb_token"], 0)
+            for code in thumb_codes(d):
                 async for f in files_col.find({"code": code}, {"msg_id": 1}):
                     msg_ids.append(f["msg_id"])
                 await files_col.delete_many({"code": code})

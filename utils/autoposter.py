@@ -133,6 +133,8 @@ def group_posts(items: list):
             files = albums[gid]
             thumb = next(x for x in files if x["cap"].strip())
             cur = {"thumb": thumb, "files": list(files), "album": True}
+            if len(files) > 1:         # the WHOLE album is the thumbnail (posted as an album), not just the captioned item
+                cur["thumb_album"] = sorted(files, key=lambda x: x["mid"])
             posts.append(cur)
         elif gid in done:
             continue
@@ -219,6 +221,27 @@ async def _store(bot, channel_id: int, it: dict, code: str, by: int) -> int:
     return copied.message_id
 
 
+async def _store_album(bot, channel_id: int, items: list, thumb_token: str, by: int):
+    """Copy a whole album into the Database Channel as ONE album (copy_messages keeps the grouping), then tag every
+    item with its own backup code FSB:<thumb_token>:<i>. Returns the number of items stored, or 0 if the copy was
+    incomplete (a source message is gone) - the caller then falls back to a single thumbnail."""
+    copied = await call(bot.copy_messages, channel_id, items[0]["chat"], [i["mid"] for i in items])
+    if len(copied) != len(items):
+        for c in copied:
+            try:
+                await bot.delete_message(channel_id, c.message_id)
+            except TelegramError:
+                pass
+        return 0
+    for i, (it, c) in enumerate(zip(items, copied)):
+        code = db.make_code(thumb_token, i)
+        await call(bot.edit_message_caption, channel_id, c.message_id,
+                   caption=_caption_with_code(it, code), parse_mode=ParseMode.HTML)
+        await db.add_file(c.message_id, it["kind"], it["name"], by, code=code, cap=it["cap_html"])
+    await asyncio.sleep(COPY_DELAY)
+    return len(items)
+
+
 async def create_posts(bot, items: list, cid: int, by: int, status_chat: int, status_msg: int):
     """Group `items` into posts, store them in the Database Channel and register them for channel `cid`."""
     channel = S.get("db_channel")
@@ -290,14 +313,21 @@ async def create_posts(bot, items: list, cid: int, by: int, status_chat: int, st
             continue
         token, thumb_token = db.new_token(), db.new_token()
         ids = []
+        thumb_n = 1
         try:
             for i, f in enumerate(p["files"]):
                 ids.append(await _store(bot, channel["id"], f, db.make_code(token, i), by))
                 copied_files += 1
                 await progress()
             # the thumbnail is saved too, so the post can be rebuilt even if the bot / source channel is gone
-            await _store(bot, channel["id"], p["thumb"], db.make_code(thumb_token, 0), by)
-            copied_files += 1
+            album = p.get("thumb_album")
+            stored = await _store_album(bot, channel["id"], album, thumb_token, by) if album else 0
+            if stored:                                  # captioned album -> the whole album is the thumbnail
+                thumb_n = stored
+                copied_files += stored
+            else:
+                await _store(bot, channel["id"], p["thumb"], db.make_code(thumb_token, 0), by)
+                copied_files += 1
         except TelegramError as e:
             error = str(e)
             break
@@ -305,7 +335,8 @@ async def create_posts(bot, items: list, cid: int, by: int, status_chat: int, st
         title = re.sub(r"\s+", " ", th["cap"]).strip()[:40] or ("Album" if p.get("album") else "Post")
         await db.create_link(ids, by, title, token=token, chan=cid)
         seq += 1
-        await db.ap_add_post(cid, token, thumb_token, seq, title, th["cap_html"], th["kind"], len(ids), by)
+        await db.ap_add_post(cid, token, thumb_token, seq, title, th["cap_html"], th["kind"], len(ids), by,
+                             **({"thumb_n": thumb_n} if thumb_n > 1 else {}))
         made += 1
         new_tokens.append(token)
         await progress()
@@ -326,9 +357,16 @@ async def send_post(bot, chat_id: int, post: dict, mark: bool = True):
     if post.get("ptype") == "pair":
         thumb, kb = await _pair_media(bot, ch, post)
     else:
-        thumb = await db.thumb_msg_id(db.make_code(post["thumb_token"], 0))
         btn = (ch.get("btn") or "").strip() or DEFAULT_BTN
         kb = SUP.attach_post(M([[B(btn, url=share_link(bot.username, post["_id"], chat_id))]]), post["_id"])   # the CHANNEL's bot opens it
+        if int(post.get("thumb_n") or 1) > 1:
+            err = await _send_album_thumb(bot, chat_id, channel, ch, post, kb)
+            if err:
+                return err
+            if mark:
+                await db.ap_mark_posted(post["_id"])
+            return None
+        thumb = await db.thumb_msg_id(db.make_code(post["thumb_token"], 0))
     if not thumb:
         return ("fixed thumbnail not set (Caption & Button -> Fixed Thumbnail)" if post.get("ptype") == "pair"
                 else "thumbnail not found in the Database Channel")
@@ -340,6 +378,36 @@ async def send_post(bot, chat_id: int, post: dict, mark: bool = True):
         return str(e)
     if mark:
         await db.ap_mark_posted(post["_id"])
+    return None
+
+
+ALBUM_BTN_TEXT = "👇"          # Telegram cannot attach a button to an album -> the button goes in a small message right below it
+
+
+async def _send_album_thumb(bot, chat_id: int, channel: dict, ch: dict, post: dict, kb):
+    """Solo Drop post whose thumbnail is an ALBUM (several photos / videos): the album goes out exactly as it is, the
+    caption sits on its first item, and the "Get Files" button follows right below (albums cannot carry buttons).
+    Returns None on success, else an error text."""
+    ids = [await db.thumb_msg_id(db.make_code(post["thumb_token"], i)) for i in range(int(post["thumb_n"]))]
+    if not all(ids):
+        return "thumbnail not found in the Database Channel"
+    try:
+        sent = await call(bot.copy_messages, chat_id, channel["id"], ids, remove_caption=True)
+    except TelegramError as e:
+        return str(e)
+    if not sent:
+        return "thumbnail not found in the Database Channel"
+    # from here on the album IS posted -> never return an error (a retry would post it twice)
+    cap = render_caption(ch.get("cap_tpl"), post["cap"])
+    if cap and cap.strip():
+        try:
+            await call(bot.edit_message_caption, chat_id, sent[0].message_id, caption=cap, parse_mode=ParseMode.HTML)
+        except TelegramError:
+            log.exception("Album caption could not be set (chat %s)", chat_id)
+    try:
+        await call(bot.send_message, chat_id, ALBUM_BTN_TEXT, reply_markup=kb)
+    except TelegramError:
+        log.exception("Album button could not be sent (chat %s)", chat_id)
     return None
 
 

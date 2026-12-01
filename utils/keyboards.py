@@ -72,7 +72,7 @@ def main_panel(owner: bool):
         ("💰 Monetization", "adm:monet"),
     ]
     if owner:
-        items += [("🖥️ Servers", "adm:servers"), ("💾 Backup", "adm:bk"), ("✏️ Messages", "adm:me")]
+        items += [("🖥️ Servers", "adm:servers"), ("💾 Backup", "adm:bk")]
     items += [("⚙️ Settings", "adm:settings"), ("📢 Broadcast", "adm:bc"), ("📊 Statistics", "adm:stats")]
     return kb(grid(items), ub("✖️ Close", "adm:close"))
 

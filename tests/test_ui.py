@@ -77,7 +77,7 @@ S._data["admins"] = [42]
 S._data["db_channel"] = {"id": -100, "title": "Store Chan"}
 S.set = AsyncMock()          # no database in the tests
 
-from handlers import admin, analytics, autoposter, backup, broadcast, contact, start, transfer, upload, usage, zipvault, msgeditor, premium, support  # noqa: E402,F401
+from handlers import admin, analytics, autoposter, backup, broadcast, contact, start, transfer, upload, usage, zipvault  # noqa: E402,F401
 from utils import keyboards as K  # noqa: E402
 from utils import ui  # noqa: E402
 
@@ -227,57 +227,10 @@ def selftest():
     check(caught >= 2, "test harness does not detect 3-button rows / unknown actions")
 
 
-async def editor_screens():
-    """Panel -> Messages: main screen, browse, list, one message, edit prompt, save, report, reset."""
-    from utils import msgedit as ME
-    from database.db import settings as S
-    ME.load()
-    S.get = lambda k, _d={"msg_on": True, "msg_overrides": {}, "admins": []}: _d.get(k)
-
-    async def _set(k, v):
-        S.get.__defaults__[0][k] = v
-    S.set = _set
-    c = ctx()
-    for name, args in [("me", []), ("meb", []), ("mere", []), ("med", []), ("mes", []), ("mecl", [])]:
-        u, sent = fake_update()
-        await admin.ACTIONS[name](u, c, args)
-        check(sent.items, f"editor screen {name} sent nothing")
-        for text, mk in sent.items:
-            check(len(text) < 4096, f"editor {name}: text too long")
-            if mk:
-                check_markup(f"editor-{name}", mk)
-    u, sent = fake_update()
-    await admin.ACTIONS["meb"](u, c, [])
-    await admin.ACTIONS["meg"](u, c, ["2"])                       # Admin Panel group
-    text, mk = sent.items[-1]
-    check(mk and any(b.callback_data.startswith("adm:mev:") for r in mk.inline_keyboard for b in r), "group list has no message buttons")
-    eid = next(b.callback_data.split(":")[2] for r in mk.inline_keyboard for b in r if b.callback_data.startswith("adm:mev:"))
-    await admin.ACTIONS["mev"](u, c, [eid])
-    from utils.msgcatalog import fold
-    check("ORIGINAL" in fold(sent.items[-1][0]), "message view has no ORIGINAL block")
-    await admin.ACTIONS["mee"](u, c, [eid])
-    check(c.user_data.get("state") == "me_edit", "edit prompt did not open the me_edit state")
-    msg = u.effective_message
-    msg.text = "NEW TEXT HERE."
-    msg.text_html = "NEW TEXT HERE."
-    msg.reply_text = AsyncMock()
-    await admin.STATES["me_edit"](u, c)
-    check(eid in ME.records(), "edit was not saved")
-    await admin.ACTIONS["mev"](u, c, [eid])
-    check("NEW" in fold(sent.items[-1][0]) and "EDITED" in fold(sent.items[-1][0]), "edited message view")
-    msg.text = msg.text_html = "<b>broken"
-    c.user_data["state"] = "me_edit"
-    await admin.STATES["me_edit"](u, c)
-    check(msg.reply_text.await_count >= 1, "broken html was not refused")
-    await admin.ACTIONS["meu"](u, c, [eid])
-    check(eid not in ME.records(), "reset to original failed")
-
-
 async def run():
     selftest()
     await broadcast_live()
     await screens()
-    await editor_screens()
 
 
 static_menus()

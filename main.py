@@ -26,12 +26,10 @@ from handlers import analytics as _analytics    # noqa: F401  registers the Earn
 from handlers import premium as _premium_panel  # noqa: F401  registers the Premium (FamGateway) panel screens
 from handlers import transfer as _transfer      # noqa: F401  registers the Transfer screens (user-account channel copy)
 from handlers import usage as _usage            # noqa: F401  registers the VPS Usage / Plan advice screens
-from handlers import msgeditor as _msgeditor    # noqa: F401  registers the Message Editor screens (Panel -> Messages)
 from handlers import contact                    # users can message the owner through the bot (fallback)
 from handlers import support                    # Support Bot: second bot, one forum topic per user
 from utils.backup import backup_loop
 from utils import padding
-from utils import msgedit
 from utils import chanbots
 from utils import helpers
 from utils import chats as _chats
@@ -52,10 +50,6 @@ log = logging.getLogger("bot")
 
 async def post_init(app):
     await db.init_db()                                   # connect, indexes, load cached settings
-    try:                                                 # Message Editor: find every message text in the source
-        msgedit.load()
-    except Exception:
-        log.exception("Message editor: could not read the message texts (editor disabled)")
     app.bot_data["health"] = await start_web_server(config.PORT, app.bot)   # /health + /<token> redirect + ads Mini App
     helpers.MAIN["bot"] = app.bot                         # owner notices + force-sub checks always go through the main bot
     try:                                                 # every Autoposter channel's OWN bot, before the first post goes out
@@ -107,7 +101,6 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
 def main():
     asyncio.set_event_loop(asyncio.new_event_loop())   # Python 3.12 + uvloop: run_polling needs a current loop
     padding.install()           # every message with inline buttons gets as wide as its keyboard
-    msgedit.install()           # owner-edited texts (Panel -> Messages) are swapped in right before sending
     app = (ApplicationBuilder()
            .token(config.BOT_TOKEN)
            .defaults(Defaults(parse_mode=ParseMode.HTML))
