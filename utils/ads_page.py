@@ -1,8 +1,9 @@
 """utils/ads_page.py - the Telegram Mini App page (served at /ad). Static: all data comes from the signed API.
 
-One Monetag zone / TADS widget per BOT: the zone / SDK url / widget id baked into __BOOT__ are those of the bot that sent
-the button (main bot or the own bot of an Autoposter channel). Two ad networks: cfg.net = "monetag" (SDK show_<zone>, confirmed by
-the Monetag postback) or "tads" (https://w.tads.me/widget.js, fullscreen REWARDED widget, confirmed by the TADS webhook).
+One Monetag zone / TADS widget / Adsun block per BOT: the zone / SDK url / widget id / block id baked into __BOOT__ are those of the
+bot that sent the button (main bot or the own bot of an Autoposter channel). Three ad networks: cfg.net = "monetag" (SDK show_<zone>,
+confirmed by the Monetag postback), "tads" (https://w.tads.me/widget.js, fullscreen REWARDED widget, confirmed by the TADS webhook)
+or "adsun" (https://api.adsun.io/sdk.js, Adsun.init({blockId}).show(), confirmed by the Adsun Reward URL).
 The SERVER decides the network of every ad (attempt / fail / claim replies carry it) and the page just follows it.
 
 Theme: plain light sky blue (solid + soft gradient), no neon / glow, no emojis - only the round PNG picture,
@@ -117,12 +118,12 @@ if(!sid && tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param){
 }
 var BOOT = __BOOT__;               /* settings baked in by the server -> no init round trip before we start */
 var PRELOAD = true;                /* ask the ad SDK to fetch the ad in the background while we check things */
-var cfg = BOOT, sdkReady = false, sdkTag = null, sdkNet = "", tadsCtl = null, tadsCb = {};
+var cfg = BOOT, sdkReady = false, sdkTag = null, sdkNet = "", tadsCtl = null, tadsCb = {}, adsunCtl = null, adsunBlock = "", adsunFlag = "";
 cfg.net = cfg.net || "monetag";
 function applyCfg(o){
   /* the server picked the network of the current ad (rotation / no-fill switch): follow it */
   if(!o) return;
-  ["net","widget","zone","sdk","tads_js"].forEach(function(k){ if(o[k]!==undefined) cfg[k]=o[k]; });
+  ["net","widget","zone","sdk","tads_js","block","adsun_js"].forEach(function(k){ if(o[k]!==undefined) cfg[k]=o[k]; });
   if(sdkNet && sdkNet!==cfg.net) sdkReady=false;
 }
 
@@ -240,6 +241,59 @@ function showTads(){
   });
 }
 
+/* ---------------------------------------------------------------- ADSUN (REWARD block of api.adsun.io/sdk.js) */
+function loadAdsun(){
+  return new Promise(function(res,rej){
+    function ready(){ return window.Adsun && typeof window.Adsun.init==="function"; }
+    function wait(){
+      var t0=Date.now();
+      (function chk(){
+        if(ready()) return res();
+        if(Date.now()-t0>5000) return rej(new Error("sdk_missing"));
+        setTimeout(chk,50);
+      })();
+    }
+    if(ready()) return res();
+    var s=document.createElement("script");
+    s.src=cfg.adsun_js||"https://api.adsun.io/sdk.js"; s.async=true;
+    s.onload=wait; s.onerror=function(){ rej(new Error("sdk_blocked")) };
+    document.head.appendChild(s);
+  });
+}
+function adsunController(){
+  /* one controller per block id; its events only set a flag that showAdsun() reads when show() rejects */
+  var blk=String(cfg.block);
+  if(adsunCtl && adsunBlock===blk) return adsunCtl;
+  adsunCtl=window.Adsun.init({blockId:blk, debug:false});
+  adsunBlock=blk;
+  var set=function(v){ return function(){ adsunFlag=v; }; };
+  if(adsunCtl && adsunCtl.addEventListener){
+    adsunCtl.addEventListener("onSkip",set("ad closed"));                    /* the user closed / skipped the ad */
+    adsunCtl.addEventListener("onBannerNotFound",set("ads_not_found"));      /* no-fill */
+    adsunCtl.addEventListener("onNonStopShow",set("ads_not_found"));         /* too many ads in a short time */
+    adsunCtl.addEventListener("onTooLongSession",set("ads_not_found"));
+    adsunCtl.addEventListener("onError",set("ads_not_found"));
+  }
+  return adsunCtl;
+}
+function showAdsun(){
+  return new Promise(function(resolve,reject){
+    var done=false, t=null;
+    function fin(fn,v){ if(done) return; done=true; clearTimeout(t); fn(v); }
+    adsunFlag="";
+    t=setTimeout(function(){ fin(reject,new Error("ad closed")); },180000);   /* ad left open / closed without a reward */
+    var p;
+    try{ p=adsunController().show(); }catch(e){ fin(reject,new Error("ads_not_found")); return; }
+    if(!p||!p.then){ fin(reject,new Error("ads_not_found")); return; }
+    p.then(function(){ fin(resolve); },
+           function(r){
+             /* the SDK tells why in the event flag or in r.description: skipped = not a no-fill, everything else = no ad -> next network */
+             var d=String((r&&(r.description||r.message))||"");
+             fin(reject,new Error(adsunFlag||(/skip|clos|cancel/i.test(d)?"ad closed":"ads_not_found")));
+           });
+  });
+}
+
 /* ---------------------------------------------------------------- main flow */
 function showBlocked(){
   ui("🚫","Ad blocker detected","Files are unlocked only after watching the ad. Please disable the ad blocker / ad-blocking DNS:",
@@ -282,11 +336,15 @@ async function ensureSdk(){
     if(!cfg.widget) return false;
     try{ await loadTads(); sdkReady=true; sdkNet="tads"; return true; }catch(e){ return false; }
   }
+  if(cfg.net==="adsun"){
+    if(!cfg.block) return false;
+    try{ await loadAdsun(); sdkReady=true; sdkNet="adsun"; return true; }catch(e){ return false; }
+  }
   if(!cfg.zone) return false;
   try{ await loadSdk(); sdkReady=true; sdkNet="monetag"; return true; }catch(e){ return false; }
 }
 function preloadAd(){
-  if(!PRELOAD||!sdkReady||!cfg.zone||cfg.net!=="monetag") return;     /* TADS fetches its ad itself in showAd() */
+  if(!PRELOAD||!sdkReady||!cfg.zone||cfg.net!=="monetag") return;     /* TADS / Adsun fetch their ad themselves in show() */
   try{
     var p=window["show_"+cfg.zone]({type:"preload",ymid:sid,requestVar:"files"});
     if(p&&p.catch) p.catch(function(){});
@@ -343,6 +401,7 @@ async function run(){
     try{
       if(!(await ensureSdk())) throw new Error("sdk_blocked");
       if(cfg.net==="tads") await showTads();
+      else if(cfg.net==="adsun") await showAdsun();
       else await window["show_"+cfg.zone]({ymid:a.ymid,requestVar:"files"});
       shown=true;
     }catch(e){ reason=String((e&&e.message)||e); }
@@ -370,7 +429,7 @@ async function run(){
     if(f.state==="switch"){                               /* no fill on this network: the server moved the session to the other one */
       applyCfg(f); ui("🎬","Loading ad…","Watch the ad till the end.",{spin:true}); await sleep(300); continue;
     }
-    if(f.state==="retry" && reason==="ads_not_found"){    /* TADS no-fill: no error shown */
+    if(f.state==="retry" && reason==="ads_not_found"){    /* TADS / Adsun no-fill: no error shown */
       ui("🎬","Loading ad…","Watch the ad till the end.",{spin:true});
     }else if(f.state==="retry" && /skip|close/i.test(reason)){
       ui("🔄","Ad was closed","Please watch the full ad to unlock your files.",{spin:true});

@@ -96,8 +96,14 @@ DEFAULTS = {
     "tads_widget": "",            # MAIN TADS widget id (a channel bot can have its own, ap_channels.<id>.bot.tads)
     "tads_secret": "",            # secret in the TADS webhook URL (/tads/webhook?secret=...), generated in the panel
     "tads_last_webhook": 0,
-    "ads_w_monetag": 50,          # weight of the FIRST ad of the day (after that the networks alternate)
+    # ---- 3rd ad network Adsun.io (Mini App SDK api.adsun.io/sdk.js, REWARD block, verified by its Reward URL callback)
+    "adsun_enabled": True,        # network switch: Adsun (used ONLY when a block id is set: main one or the channel bot's own)
+    "adsun_block": "",            # MAIN Adsun REWARD block id (a channel bot can have its own, ap_channels.<id>.bot.adsun)
+    "adsun_secret": "",           # secret in the Adsun Reward URL (/adsun/reward?...&secret=...), generated in the panel
+    "adsun_last_reward": 0,       # time of the last Reward URL call
+    "ads_w_monetag": 50,          # weight of the FIRST ad of the day (after that the networks rotate Monetag -> TADS -> Adsun)
     "ads_w_tads": 50,
+    "ads_w_adsun": 50,            # weights are relative (50/50/50 = a third each); a network without id / switched OFF is skipped
     "ads_daily_cap": 5,           # max ads per user per day, both networks together (0 = off)
     "ads_min_gap": 10,            # minutes between two ad gates of one user (0 = off)
     # ---- Support Bot (handlers/support.py): a second bot, one forum topic per user
@@ -150,7 +156,7 @@ class SettingsCache:
 
     async def reset(self, keep=("admins", "db_channel", "ads_secret", "bk_last", "imgbb_key", "imgbb_keys", "telegraph_token",
                                                  "support_token", "support_username", "support_enabled", "support_group",
-                                                 "support_in_posts", "support_btn", "home_channel", "tads_secret",
+                                                 "support_in_posts", "support_btn", "home_channel", "tads_secret", "adsun_secret",
                                                  "prem_enabled", "prem_plans", "prem_api_key", "prem_secret", "prem_unlimited",
                                                  "prem_last_webhook")):
         """Restore defaults but keep admins and the database channel."""

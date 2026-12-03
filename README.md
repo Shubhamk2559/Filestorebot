@@ -159,31 +159,60 @@ Offline UI test (no Telegram / MongoDB needed): `python3 tests/test_ui.py`
 
 ---
 
-## Ads (Monetag) + one OWN bot per Autoposter channel
+## Ads (Monetag + TADS + Adsun) + one OWN bot per Autoposter channel
 
 Adsgram is **removed completely** (code, panel buttons, settings, stats; old Adsgram data is deleted from MongoDB on start-up).
-Ads come from **two networks: Monetag and TADS.me**. Panel -> Monetization -> Ads is the **main bot's** zone. Buttons: 🎁 No-fill free (OFF = no ad, no files),
-✏️ Zone ID, 🔗 SDK URL, 🛰 Verify, 🛡 AdBlock, 🧪 Test, 🔑 New Secret, 📡 Postback URL, 📈 Ad Stats, 🤖 Channel Bots.
+Ads come from **three networks: Monetag, TADS.me and Adsun.io** - each one has its **own page** with its own id, callback URL, secret, weight and numbers.
 
-### TADS.me (2nd network), rotation, cap
-Panel -> Monetization -> Ads -> **🔀 Networks & Limits** (owner only):
+Panel -> Monetization -> **📺 Ads** (hub, main bot):
 
 | Button | What it does |
 |---|---|
-| 🟦 Monetag / 🎯 TADS | network ON / OFF |
-| ✏️ TADS Widget ID | main fullscreen widget id (TADS dashboard -> Publisher -> Widgets -> #ID). No id = TADS is never used (Monetag only, as before) |
-| 🛰 Webhook URL / 🔑 New Secret | paste the URL (`/tads/webhook?secret=...`) in the widget's *Webhook URL* field in the TADS dashboard. Without it no TADS ad can be confirmed |
-| ⚖️ Weight | share of the FIRST ad of a user's day (default 50/50). After that the networks alternate |
-| 📺 Ad Cap / Day | max verified ads per user per day, both networks together (default 5, 0 = off) |
+| 🔔 Turn ON / OFF | the whole ad gate |
+| 🟦 Monetag · 🎯 TADS · ☀️ Adsun | one page per network (below) |
+| 🔀 Rotation & Limits | weights, daily cap, min gap (owner only) |
+| 🎁 No-fill free · 🛡 AdBlock · 🧪 Test | OFF = no ad, no files · block ad-blocker users · show the gate to admins |
+| 🤖 Channel Bots · 📈 Ad Stats | per-channel bots · numbers of all networks |
+
+### One page per network
+
+| Network | Page buttons | Confirmed by |
+|---|---|---|
+| 🟦 **Monetag** | ✏️ Zone ID · 🔗 SDK URL · 🛰 Verify · 📡 Postback URL · 🔑 New Secret · ⚖️ Weight | `GET /monetag/postback?secret=...` |
+| 🎯 **TADS** (owner) | ✏️ Widget ID · 🛰 Webhook URL · 🔑 New Secret · ⚖️ Weight | `GET\|POST /tads/webhook?secret=...` |
+| ☀️ **Adsun** (owner) | ✏️ Block ID · ☀️ Reward URL · 🔑 New Secret · ⚖️ Weight | `GET\|POST /adsun/reward?userid=[userId]&block=[blockId]&ts=[timestamp]&secret=...` |
+
+Every page has an ON / OFF switch for that network, its last callback time and its own numbers (today / 30 days / all time).
+
+### Adsun.io setup (3rd network)
+1. Sign up at <https://adsun.io/publishers>, add your **Telegram Mini App** platform (URL = your `BASE_URL`) and create a **Reward** block.
+2. Panel -> Ads -> ☀️ Adsun -> **✏️ Block ID** -> send the numeric block id (e.g. `50001`).
+3. Panel -> Ads -> ☀️ Adsun -> **☀️ Reward URL** -> copy the URL into the block's *Reward URL* field in the Adsun panel. Keep `[userId]`, `[blockId]`,
+   `[timestamp]` and `secret=` exactly as shown. **Without the Reward URL no Adsun ad can be confirmed.**
+4. Done: Adsun joins the rotation. Test ads (`debug`) never call the Reward URL, so they cannot unlock files (that is on purpose).
+
+The Mini App loads `https://api.adsun.io/sdk.js`, runs `Adsun.init({blockId}).show()` and treats `onBannerNotFound / onNonStopShow /
+onTooLongSession / onError` as no-fill (automatic switch to the next network) and `onSkip` as "user closed the ad". The SDK promise alone never
+unlocks files; only the server-to-server Reward URL does.
+
+### Rotation, cap, gap
+Panel -> Ads -> **🔀 Rotation & Limits** (owner only):
+
+| Button | What it does |
+|---|---|
+| ⚖️ Monetag / ⚖️ TADS / ⚖️ Adsun | relative weight (0-100) for the FIRST ad of a user's day (default 50/50/50 = a third each) |
+| 📺 Ad Cap / Day | max verified ads per user per day, all networks together (default 5, 0 = off) |
 | ⏱ Min Gap | minutes between two ad gates of one user (default 10, 0 = off) |
 
-* Every ad of a user comes from the OTHER network than his last one; in a multi-ad link every ad flips the network.
-* No fill on one network = one automatic switch to the other one inside the same session (no error shown). Both no-fill = the old
-  *No-fill free* logic (FALLBACK_DAILY). `MAX_ATTEMPTS = 3` per session.
-* A channel bot can have its own TADS widget id (Autoposter -> channel -> 🤖 Own Bot -> 🎯 TADS Widget); none = the main widget.
-* TADS is confirmed by its webhook only (uid == telegram_id, session net == tads, widget matches, open session, attempt running,
-  ad lasted >= 4 s). Monetag stays confirmed by its postback.
-* 🌐 By Network (Earnings): ads, clicks, revenue and CPM per network. TADS revenue shows `n/a` when TADS sends no price.
+* Every ad of a user comes from the **next network in the cycle Monetag -> TADS -> Adsun -> Monetag**; in a multi-ad link every ad moves one step.
+  A network that is OFF or has no id is skipped; with one network configured that one is always used (old behaviour).
+* No fill on one network = automatic switch to the next network that was not tried yet inside the same session (no error shown).
+  All networks no-fill = the old *No-fill free* logic (FALLBACK_DAILY). `MAX_ATTEMPTS = 4` per session.
+* A channel bot can have its own TADS widget id and its own Adsun block id (Autoposter -> channel -> 🤖 Own Bot -> 🎯 TADS Widget / ☀️ Adsun Block);
+  none = the main one. The TADS webhook URL and the Adsun Reward URL are the main ones for every bot.
+* TADS / Adsun are confirmed by their callback only (uid == telegram id / userid, session net matches, id matches, open session,
+  attempt running, ad lasted >= 4 s, same callback within 30 s counts once). Monetag stays confirmed by its postback.
+* 🌐 By Network (Earnings): ads, clicks, revenue and CPM per network. TADS / Adsun revenue shows `n/a` when they send no price; Adsun has no clicks.
 
 ### Own bot per channel
 Autoposter -> channel -> **🤖 Own Bot** (owner only), or Monetization -> Ads -> 🤖 Channel Bots:
@@ -195,6 +224,8 @@ Autoposter -> channel -> **🤖 Own Bot** (owner only), or Monetization -> Ads -
 | 📡 Postback URL | this bot's own Postback URL (own secret) - paste it in the Monetag zone of this bot |
 | 🔗 SDK URL | optional own SDK script URL |
 | 🛰 Verify | server verification for this bot's zone |
+| 🎯 TADS Widget | this bot's own TADS widget id (`-` = use the main widget) |
+| ☀️ Adsun Block | this bot's own Adsun Reward block id (`-` = use the main block); the Reward URL is the main one, paste it in this block too |
 | 📈 Ad Stats | this bot's earnings, ads, views, users |
 | 🔌 Disconnect | the channel uses the main bot again |
 

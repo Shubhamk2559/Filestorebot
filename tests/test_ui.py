@@ -146,6 +146,7 @@ async def screens():
     plan = [("home", []), ("settings", []), ("users", []), ("monet", []), ("servers", []),
             ("autodel", []), ("autodel", ["10"]), ("protect", []),
             ("reset", []), ("admins", []), ("batch", []), ("ads", []),
+            ("netmt", []), ("nettads", []), ("netadsun", []), ("adsnet", []),   # one page per ad network + rotation & limits
             ("bk", [])]
     for name, args in plan:
         for owner in (True, False):
