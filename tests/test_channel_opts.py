@@ -12,7 +12,6 @@ import importlib.abc
 import importlib.machinery
 import os
 import sys
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -162,7 +161,8 @@ from database.db import settings as S  # noqa: E402
 for name in ("links_col", "ap_channels_col", "ap_posts_col", "ads_col", "usage_col", "users_col", "stats_col", "settings_col", "earn_col"):
     setattr(db, name, Col())
 S._data = copy.deepcopy(db.DEFAULTS)
-S._data.update(admins=[42], db_channel={"id": -100, "title": "Store"}, ads_enabled=True, daily_limit=10)
+S._data.update(admins=[42], db_channel={"id": -100, "title": "Store"}, ads_enabled=True, daily_limit=10,
+               ads_daily_cap=0, ads_min_gap=0)   # these tests open many gates for one user: the new per-user ad cap / gap are tested in test_ads_rotation.py
 S.set = AsyncMock()
 
 from handlers import admin, autoposter, start  # noqa: E402,F401

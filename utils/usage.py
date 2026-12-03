@@ -409,7 +409,7 @@ def recommend(docs: list) -> dict:
     need_disk_gb = max(10.0, (disk_now + max(growth_30d, 0) * 3) * DISK_HEADROOM)
     need_port = max(50.0, mbps_p95 * PORT_HEADROOM)
 
-    fit, pick = [], None
+    pick = None
     for p in plans():                                   # sorted cheapest first
         if p["cores"] >= need_cores and p["ram_gb"] >= need_ram_gb and p["disk_gb"] >= need_disk_gb \
                 and p["port"] >= need_port:

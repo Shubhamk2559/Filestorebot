@@ -220,13 +220,14 @@ async def on_start(update, context):
     if cid is None or not user or not msg:
         return
     admin = is_admin(user.id)
-    banned = await db.is_banned(user.id)
-    await db.bot_user_seen(cid, user.id)
+    token = context.args[0] if context.args else ""
+    # ban check, "user seen" write and link lookup are independent -> one wait instead of three
+    banned, _, link = await asyncio.gather(db.is_banned(user.id), db.bot_user_seen(cid, user.id),
+                                           db.get_link(token) if token else asyncio.sleep(0))
     context.user_data.clear()
     if banned and not admin:
         await msg.reply_text(head("🚫", "Banned", hl("YOU CANNOT USE THIS BOT.")))
         return
-    token = context.args[0] if context.args else ""
     if not token:
         if admin:
             main = runtime.main_bot.username if runtime.main_bot else ""
@@ -234,7 +235,7 @@ async def on_start(update, context):
         else:
             await H.send_gate(context, user, msg.chat_id, token="")
         return
-    await H.handle_token(context, user, msg.chat_id, token)
+    await H.handle_token(context, user, msg.chat_id, token, link)
 
 
 async def on_text(update, context):

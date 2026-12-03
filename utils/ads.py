@@ -1,5 +1,13 @@
 """
-utils/ads.py - Rewarded-ad gate (Monetag), shown as a Telegram Mini App. ONE ZONE PER BOT.
+utils/ads.py - Rewarded-ad gate (Monetag + TADS.me), shown as a Telegram Mini App. ONE ZONE / WIDGET PER BOT.
+
+Two ad networks
+  * monetag  SDK + server postback (GET /monetag/postback)          - verified by the postback
+  * tads     fullscreen REWARDED widget + webhook (/tads/webhook)   - verified by the webhook (no zone: widget id)
+  Per-ad rotation: pick_network() gives the first ad of the day by panel weight, every next ad of that user the OTHER
+  network (also inside a multi-ad link). Only one network configured = that one. No-fill on one network = one automatic
+  switch to the other inside the same session. Both no-fill = the old no-fill fallback (FALLBACK_DAILY).
+  Per-user daily AD CAP (both networks together) and a minimum gap between two ad gates (Panel -> Monetization -> Ads).
 
 Flow
   1. user opens a file link (in the MAIN bot, or in the OWN bot of the Autoposter channel the post came from - utils/chanbots.py)
@@ -34,6 +42,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import secrets
 import time
@@ -52,17 +61,21 @@ from utils import chanbots
 from utils import premium
 from utils import support as SUP
 from utils.helpers import call, is_admin, main_bot, notify_owner
+from utils.ui import head, hl
 
 log = logging.getLogger(__name__)
 
 SESSION_TTL = 30 * 60        # seconds a gate stays valid
 INIT_DATA_MAX_AGE = 2 * 3600  # Telegram initData freshness
-MAX_ATTEMPTS = 8             # ad attempts per session (user closing ads early also counts)
+MAX_ATTEMPTS = 3             # ad attempts per session (user closing ads early and a network switch also count)
 MIN_AD_SECONDS = 4           # an ad that "finished" faster than this did not really play
 ATTEMPT_GAP = 1              # minimum seconds between two attempts
 FALLBACK_DAILY = 3           # max no-fill fallbacks per user per day
 NOFILL = {"empty feed", "timeout", "network error", "ad is not ready", "failed to open pop",
-          "failed to verify the ad show", "empty zone id"}
+          "failed to verify the ad show", "empty zone id",
+          "ads_not_found"}           # TADS onAdsNotFound / "No ads to show" / "Too many fullscreen ads in short time"
+NETS = ("monetag", "tads")
+TADS_JS = "https://w.tads.me/widget.js"
 
 # Domains that every ad blocker / ad-blocking DNS (AdGuard, NextDNS, Blokada, Pi-hole...) blocks.
 PROBES = [
@@ -89,9 +102,42 @@ def _sdk_ok(u) -> str:
     return u if re.fullmatch(r"https://[^\s'\"<>]+", u) else ""
 
 
+def _widget_ok(w) -> str:
+    """A TADS widget id as the dashboard shows it (digits, or a short key). '' = not set / invalid."""
+    w = str(w or "").strip()
+    return w if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", w) else ""
+
+
 def zone() -> str:
     """The MAIN bot's Monetag zone id ('' = not set)."""
     return _zone_ok(S.get("ads_zone"))
+
+
+def tads_widget() -> str:
+    """The MAIN TADS widget id ('' = not set)."""
+    return _widget_ok(S.get("tads_widget"))
+
+
+def _int(v, default: int, lo: int = 0, hi: int = 100000) -> int:
+    try:
+        return max(lo, min(hi, int(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def daily_cap() -> int:
+    """Ads per user per day, both networks together (0 = off)."""
+    return _int(S.get("ads_daily_cap"), 5)
+
+
+def min_gap() -> int:
+    """Minutes between two ad gates of one user (0 = off)."""
+    return _int(S.get("ads_min_gap"), 10, hi=1440)
+
+
+def weights() -> dict:
+    """Panel weights of the FIRST ad of the day (default 50/50)."""
+    return {"monetag": _int(S.get("ads_w_monetag"), 50, hi=100), "tads": _int(S.get("ads_w_tads"), 50, hi=100)}
 
 
 def sdk_url() -> str:
@@ -99,15 +145,23 @@ def sdk_url() -> str:
 
 
 async def resolve(chan=None) -> dict:
-    """Which zone serves the bot of channel `chan` (None = main bot)?
-    -> {"zone", "sdk", "zk" (whose zone / postback: "main" or the channel id), "pv" (server verification required)}.
-    A channel bot with its OWN zone uses it; without one it uses the main zone (and the main postback)."""
+    """Which zone / widget serves the bot of channel `chan` (None = main bot)?
+    -> {"zone", "sdk", "tads" (widget id), "nets" (usable networks, in fixed order), "zk" (whose zone / postback: "main" or
+    the channel id), "pv" (Monetag server verification required)}.
+    A channel bot with its OWN zone / widget uses it; without one it uses the main one (and the main postback).
+    "nets" only holds networks that are switched ON in the panel AND have a zone / widget id."""
+    z, sdk, zk, pv, w = zone(), sdk_url(), "main", bool(S.get("ads_postback")), tads_widget()
     if chan is not None:
         b = db.chan_bot(await db.ap_get_channel(chan))
-        z = _zone_ok(b.get("zone"))
-        if z:
-            return {"zone": z, "sdk": _sdk_ok(b.get("sdk")) or sdk_url(), "zk": chan, "pv": b.get("verify", True) is not False}
-    return {"zone": zone(), "sdk": sdk_url(), "zk": "main", "pv": bool(S.get("ads_postback"))}
+        if _zone_ok(b.get("zone")):
+            z, sdk, zk, pv = _zone_ok(b.get("zone")), _sdk_ok(b.get("sdk")) or sdk_url(), chan, b.get("verify", True) is not False
+        w = _widget_ok(b.get("tads")) or w
+    nets = []
+    if z and S.get("monetag_enabled") is not False:
+        nets.append("monetag")
+    if w and S.get("tads_enabled") is not False:
+        nets.append("tads")
+    return {"zone": z, "sdk": sdk, "tads": w, "nets": nets, "zk": zk, "pv": pv}
 
 
 def mini_app_ready() -> bool:
@@ -120,6 +174,19 @@ async def ensure_secret() -> str:
         sec = secrets.token_urlsafe(18)
         await S.set("ads_secret", sec)
     return sec
+
+
+async def ensure_tads_secret() -> str:
+    sec = S.get("tads_secret")
+    if not sec:
+        sec = secrets.token_urlsafe(18)
+        await S.set("tads_secret", sec)
+    return sec
+
+
+async def tads_webhook_url() -> str:
+    """The Webhook URL to paste in TADS (Publisher -> Widgets -> widget -> Webhook URL)."""
+    return f"{config.BASE_URL}/tads/webhook?secret={await ensure_tads_secret()}"
 
 
 async def postback_url(chan=None) -> str:
@@ -177,6 +244,54 @@ def _bot_of(bk, default=None):
     return chanbots.runtime.bot(bk) if bk is not None else main_bot(default)
 
 
+# ------------------------------------------------------------------ rotation / daily cap / gap (all in MongoDB: safe with many workers)
+def _keep_until() -> dt.datetime:
+    return db._next_midnight() + dt.timedelta(days=1)        # TTL index (expire_at) cleans the counters up
+
+
+async def ads_today(uid: int) -> int:
+    """Verified ads this user watched today (both networks together; no-fill fallbacks are not counted)."""
+    d = await db.usage_col.find_one({"_id": f"ad:{uid}:{db._today()}"}, {"used": 1})
+    return int((d or {}).get("used", 0))
+
+
+async def last_ad(uid: int) -> dict:
+    """{"net", "t"} of the last verified ad of this user TODAY ({} = none yet today)."""
+    d = await db.usage_col.find_one({"_id": f"lastnet:{uid}"}) or {}
+    return d if d.get("day") == db._today() else {}
+
+
+async def count_ad(uid: int, net: str):
+    """One REAL (verified) ad is done: +1 on today's counter, remember its network and time. Atomic ($inc / $set + upsert)."""
+    day, exp = db._today(), _keep_until()
+    await db.usage_col.update_one({"_id": f"ad:{uid}:{day}"}, {"$inc": {"used": 1}, "$set": {"expire_at": exp}}, upsert=True)
+    await db.usage_col.update_one({"_id": f"lastnet:{uid}"},
+                                  {"$set": {"net": net, "day": day, "t": time.time(), "expire_at": exp}}, upsert=True)
+
+
+def other_net(nets, cur: str) -> str:
+    """The network that comes after `cur` (the other one). One network only = that one."""
+    others = [n for n in (nets or []) if n != cur]
+    return others[0] if others else (cur if cur else (nets[0] if nets else ""))
+
+
+async def pick_network(uid: int, bk=None, nets=None) -> str:
+    """Network of the NEXT ad of this user: always the OTHER one than his last ad today; the first ad of the day is picked
+    at random by the panel weights (default 50/50). Only one network usable = that one. "" = none."""
+    if nets is None:
+        nets = (await resolve(bk))["nets"]
+    if not nets:
+        return ""
+    if len(nets) == 1:
+        return nets[0]
+    last = (await last_ad(uid)).get("net")
+    if last in nets:
+        return other_net(nets, last)
+    w = weights()
+    ws = [w.get(n, 0) for n in nets]
+    return random.choices(nets, weights=ws)[0] if sum(ws) > 0 else random.choice(nets)
+
+
 async def gate(bot, chat_id: int, link: dict) -> bool:
     """Send the 'watch ad' Mini App button FROM THE BOT THE USER IS TALKING TO (main bot or the channel's own bot).
     True = gate sent (don't deliver yet), False = deliver right away."""
@@ -187,17 +302,32 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
     need = await db.link_ads(link)                       # channel-wise (live): how many ads (0 = none)
     if need <= 0:
         return False
-    if is_admin(chat_id) and not S.get("ads_admin_test"):
+    admin = is_admin(chat_id)
+    if admin and not S.get("ads_admin_test"):
         return False   # admins skip ads (turn on "Test as admin" in Panel -> Ads to see the gate yourself)
     bk = chanbots.runtime.chan_of(bot)                   # None = main bot
     cfg = await resolve(bk)
-    if not cfg["zone"] or not mini_app_ready():
+    if not cfg["nets"] or not mini_app_ready():
         who = "THE MAIN BOT" if bk is None else f"THE BOT OF CHANNEL <code>{bk}</code>"
         await notify_owner(bot, f"ads_cfg:{bk}",
                            "⚠️ <b>ADS NOT CONFIGURED</b>\n\n"
-                           f"{f'NO MONETAG ZONE ID IS SET FOR {who}' if not cfg['zone'] else 'BASE_URL IS NOT A PUBLIC HTTPS URL'}.\n"
+                           f"{f'NO AD NETWORK IS ON FOR {who} (MONETAG ZONE ID / TADS WIDGET ID)' if not cfg['nets'] else 'BASE_URL IS NOT A PUBLIC HTTPS URL'}.\n"
                            "FILES GO OUT WITHOUT ADS UNTIL YOU FIX IT IN PANEL ▸ MONETIZATION ▸ ADS.", every=300)
         return False
+
+    # ---- per-user daily ad cap (both networks together) and the minimum gap between two ad gates. Admins testing ads are exempt.
+    if not admin:
+        cap, gap = daily_cap(), min_gap()
+        if cap > 0 and await ads_today(chat_id) + need > cap:
+            await _limit_msg(bot, chat_id, "Ad Limit Reached", "YOU HAVE REACHED TODAY'S AD LIMIT.",
+                             "COME BACK TOMORROW" + (" OR GO 💎 PREMIUM FOR NO ADS." if premium.ready() else "."))
+            return True
+        if gap > 0:
+            wait = (await last_ad(chat_id)).get("t", 0) + gap * 60 - time.time()
+            if wait > 0:
+                await _limit_msg(bot, chat_id, "Please Wait", f"NEXT AD IN <b>{int(wait // 60) + 1}</b> MIN.",
+                                 "TRY THIS LINK AGAIN THEN" + (" OR GO 💎 PREMIUM FOR NO ADS." if premium.ready() else "."))
+                return True
 
     # one open gate per user: close the previous one (with the bot that sent it)
     async for old in db.ads_col.find({"uid": chat_id, "status": "open"}, {"msg_id": 1, "bk": 1}):
@@ -209,6 +339,7 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
                 pass
     await db.ads_col.update_many({"uid": chat_id, "status": "open"}, {"$set": {"status": "expired"}})
 
+    net = await pick_network(chat_id, bk, cfg["nets"])   # THIS ad's network: other than the last one (first of the day: by weight)
     sid = secrets.token_hex(12)
     now = time.time()
     await db.ads_col.insert_one({
@@ -218,6 +349,7 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
         "attempts": 0, "fails": 0, "outcome_n": 0, "attempt_started": 0.0,
         "ad_seen": False, "shown": False, "fallback": False, "blocked": None, "probe_at": 0.0,
         "bk": bk, "zk": cfg["zk"], "zone": cfg["zone"], "sdk": cfg["sdk"], "pv": cfg["pv"],   # which bot / whose zone / how it is verified
+        "net": net, "nets": cfg["nets"], "tads": cfg["tads"], "switches": 0, "nf_nets": [],   # which network shows THIS ad
     })
     try:
         msg = await call(
@@ -240,6 +372,16 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
         await db.ads_col.update_one({"_id": sid}, {"$set": {"status": "expired"}})
         return False  # can't show the gate (user blocked bot / Telegram error) -> normal delivery path decides
     return True
+
+
+async def _limit_msg(bot, chat_id: int, title: str, line1: str, line2: str):
+    """'Daily ad limit' / 'wait for the next ad' message (with the Premium button when Premium is on sale). Never raises."""
+    row = premium.row()
+    try:
+        await call(bot.send_message, chat_id, head("🚫", title, line1 + "\n" + hl(line2)), parse_mode=ParseMode.HTML,
+                   reply_markup=M(row) if row else None)
+    except TelegramError as e:
+        log.warning("Ad limit message not sent: %s", e)
 
 
 # ------------------------------------------------------------------ Mini App API
@@ -294,6 +436,8 @@ def _verified(s) -> bool:
         return True
     if not s.get("shown"):
         return False
+    if s.get("net") == "tads":
+        return bool(s.get("ad_seen"))                              # TADS: only its webhook can confirm the ad (never the client)
     need_pb = s["pv"] if "pv" in s else S.get("ads_postback")     # server verification of THIS session's zone
     return bool(s.get("ad_seen")) if need_pb else True
 
@@ -302,7 +446,8 @@ def _cfg_of(s) -> dict:
     """What the Mini App needs, taken from the session (the zone of the bot that sent the button)."""
     return {"zone": s.get("zone") or "", "sdk": s.get("sdk") or sdk_url(), "tries": int(S.get("ads_tries") or 3),
             "strict": bool(S.get("ads_block_adblock")), "postback": bool(s.get("pv", S.get("ads_postback"))),
-            "probes": PROBES}
+            "probes": PROBES,
+            "net": s.get("net") or "monetag", "widget": s.get("tads") or "", "tads_js": TADS_JS}   # network of the CURRENT ad
 
 
 async def api_init(request):
@@ -345,11 +490,12 @@ async def api_attempt(request):
         return _reply(ok=False, state="too_many")
     if now - s.get("attempt_started", 0) < ATTEMPT_GAP:
         return _reply(ok=False, state="slow_down")
-    if not s.get("zone"):
+    net = s.get("net") or "monetag"
+    if not (s.get("tads") if net == "tads" else s.get("zone")):
         return _reply(ok=False, state="closed")
     await db.ads_col.update_one({"_id": s["_id"]}, {"$inc": {"attempts": 1},
                                                     "$set": {"attempt_started": now, "shown": False, "ad_seen": False}})
-    return _reply(ok=True, ymid=s["_id"], n=s["attempts"] + 1)
+    return _reply(ok=True, ymid=s["_id"], n=s["attempts"] + 1, **_cfg_of(s))     # the page follows the server's current network
 
 
 async def api_shown(request):
@@ -399,8 +545,8 @@ async def api_status(request):
 
 
 async def api_fail(request):
-    """The SDK could not show an ad. Only when the no-fill limit is reached can the user get files without an ad
-    (and only if the panel allows it)."""
+    """The SDK could not show an ad. No-fill on one network -> ONE automatic switch to the other network (same session, the user
+    sees no error). Only when every network had no fill can the user get files without an ad (and only if the panel allows it)."""
     body, s = await _auth(request)
     if _closed(s):
         return _reply(state="closed")
@@ -408,8 +554,11 @@ async def api_fail(request):
         return _reply(state="no_attempt")
     reason = str(body.get("reason", "")).strip().lower()[:60]
     strict = bool(S.get("ads_block_adblock"))
-    await db.ads_col.update_one({"_id": s["_id"], "outcome_n": s["outcome_n"]},
-                                {"$set": {"outcome_n": s["attempts"]}})
+    net = s.get("net") or "monetag"
+    r = await db.ads_col.update_one({"_id": s["_id"], "outcome_n": s["outcome_n"]},
+                                    {"$set": {"outcome_n": s["attempts"]}})
+    if not r.modified_count:                                # the same outcome was reported twice: count it once
+        return _reply(state="no_attempt")
 
     if reason == "sdk_blocked" and strict:                  # the SDK host is unreachable -> blocked by DNS / blocker
         await bump("blocked", s.get("bk"))
@@ -419,9 +568,22 @@ async def api_fail(request):
         return _reply(state="retry", fails=s["fails"])
 
     fails = s["fails"] + 1
-    await db.ads_col.update_one({"_id": s["_id"]}, {"$set": {"fails": fails}})
-    tries = int(S.get("ads_tries") or 3)
-    if fails < tries:                                       # not enough tries yet
+    nf = list(s.get("nf_nets") or [])
+    if net not in nf:
+        nf.append(net)
+    avail = list(s.get("nets") or [net])
+    other = next((n for n in avail if n not in nf), None)
+    await db.ads_col.update_one({"_id": s["_id"]}, {"$set": {"fails": fails, "nf_nets": nf}})
+
+    if other:                                               # no fill here -> try the other network once (counts as an attempt)
+        sw = await db.ads_col.update_one({"_id": s["_id"], "status": "open", "net": net},
+                                         {"$set": {"net": other}, "$inc": {"switches": 1}})
+        if not sw.modified_count:                           # another call switched it already
+            return _reply(state="retry", fails=fails)
+        await bump("switched", s.get("bk"))
+        return _reply(state="switch", fails=fails, **_cfg_of({**s, "net": other}))
+    both = len(avail) > 1                                   # every network had no fill in this session
+    if not both and fails < min(int(S.get("ads_tries") or 3), MAX_ATTEMPTS):    # one network only: not enough tries yet
         return _reply(state="retry", fails=fails)
 
     # ---- fallback decision (all checked on the server)
@@ -461,21 +623,26 @@ async def api_claim(request):
     if bot is None:                                         # the channel bot was stopped meanwhile: nobody could deliver
         return _reply(ok=False, state="closed")
     need, done_n = int(s.get("need", 1)), int(s.get("done_n", 0))
+    net = s.get("net") or "monetag"
     if not s.get("fallback") and done_n + 1 < need:        # more ads to watch: reset the session for the next one
+        nxt_net = other_net(s.get("nets") or [net], net)   # EVERY ad of a multi-ad link comes from the other network
         nxt = await db.ads_col.find_one_and_update(
             {"_id": s["_id"], "status": "open", "done_n": done_n},
             {"$set": {"attempts": 0, "fails": 0, "outcome_n": 0, "attempt_started": 0.0, "ad_seen": False,
-                      "shown": False, "exp": time.time() + SESSION_TTL,
+                      "shown": False, "net": nxt_net, "nf_nets": [], "switches": 0, "exp": time.time() + SESSION_TTL,
                       "expire_at": _utcnow() + dt.timedelta(seconds=SESSION_TTL + 600)},
              "$inc": {"done_n": 1}})
         if nxt:
             await bump("verified", bk)
-        return _reply(ok=True, state="next", done=done_n + 1, need=need)
+            await count_ad(s["uid"], net)                  # a real ad was watched: daily cap counter + last network
+        return _reply(ok=True, state="next", done=done_n + 1, need=need, **_cfg_of({**s, "net": nxt_net}))
     taken = await db.ads_col.find_one_and_update({"_id": s["_id"], "status": "open"},
                                                  {"$set": {"status": "done", "done_at": time.time()}})
     if not taken:                                           # lost a race with a second claim: files go out once
         return _reply(ok=True, state="done")
     await bump("fallback" if s.get("fallback") else "verified", bk)
+    if not s.get("fallback"):
+        await count_ad(s["uid"], net)                      # no-fill fallbacks are not counted as ads
     task = asyncio.create_task(_deliver_after_ad(bot, s))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
@@ -513,10 +680,11 @@ def _price(raw) -> float:
 DUP_WINDOW = 30   # seconds: an identical postback inside this window is a retry, not a new ad (an ad takes > MIN_AD_SECONDS)
 
 
-async def _is_duplicate(q) -> bool:
-    key = hashlib.sha1("|".join(q.get(k, "") for k in (
-        "secret", "ymid", "zone_id", "sub_zone_id", "event_type", "reward_event_type", "telegram_id", "estimated_price"
-    )).encode()).hexdigest()
+DUP_KEYS = ("secret", "ymid", "zone_id", "sub_zone_id", "event_type", "reward_event_type", "telegram_id", "estimated_price")
+
+
+async def _is_duplicate(q, keys=DUP_KEYS) -> bool:
+    key = hashlib.sha1("|".join(str(q.get(k, "")) for k in keys).encode()).hexdigest()
     now = time.time()
     try:
         old = await db.pb_col.find_one_and_update(
@@ -578,9 +746,98 @@ async def postback(request):
     return web.Response(text="ok")   # always 2xx for a valid secret so Monetag doesn't keep retrying
 
 
+# ------------------------------------------------------------------ TADS webhook (server to server)
+TADS_PRICE_KEYS = ("price", "revenue", "payout", "estimated_price")   # TADS may not send money at all -> revenue stays "n/a"
+
+
+def _flat(d: dict) -> dict:
+    """Webhook fields as strings; one level of nested objects is flattened ({"data": {"telegram_id": 1}} -> telegram_id)."""
+    out = {}
+    for k, v in (d or {}).items():
+        if isinstance(v, dict):
+            for k2, v2 in v.items():
+                if isinstance(v2, (str, int, float)) and not isinstance(v2, bool):
+                    out.setdefault(str(k2), str(v2))
+        elif isinstance(v, (str, int, float)) and not isinstance(v, bool):
+            out[str(k)] = str(v)
+    return out
+
+
+async def _tads_fields(request) -> dict:
+    data = _flat(dict(request.query))
+    if request.method == "POST":
+        body = None
+        try:
+            body = await request.json()
+        except Exception:
+            try:
+                body = dict(await request.post())
+            except Exception:
+                body = None
+        if isinstance(body, dict):
+            for k, v in _flat(body).items():
+                data.setdefault(k, v)                       # the URL query (secret) is never overridden by the body
+    return data
+
+
+def _attempt_live(s: dict, now: float) -> bool:
+    """An ad attempt of this session is running (or just ended and waits for its confirmation) and the ad played long enough."""
+    if not s.get("attempts") or not s.get("attempt_started"):
+        return False
+    if now - s["attempt_started"] < MIN_AD_SECONDS:         # an ad that 'finished' faster did not really play
+        return False
+    running = s.get("outcome_n", 0) < s["attempts"]
+    waiting = bool(s.get("shown")) and not s.get("ad_seen")
+    return running or waiting
+
+
+async def tads_webhook(request):
+    """GET/POST /tads/webhook?secret=<tads_secret>. The body carries telegram_id and widget_id. A view confirms the user's OPEN
+    session when: uid == telegram_id, net == tads, widget matches, status open, an attempt is running and it lasted >= MIN_AD_SECONDS."""
+    q = dict(request.query)
+    sec, main = str(q.get("secret", "")), S.get("tads_secret") or ""
+    if not sec or not main or len(sec) > 100 or not hmac.compare_digest(sec.encode(), main.encode()):
+        raise web.HTTPForbidden(text="bad secret")
+    data = await _tads_fields(request)
+    now = time.time()
+    if now - (S.get("tads_last_webhook") or 0) > 60:
+        await S.set("tads_last_webhook", now)
+    tid = (data.get("telegram_id") or data.get("user_id") or "").strip()[:20]
+    wid = _widget_ok(data.get("widget_id") or data.get("widgetId"))
+    kind = (data.get("event_type") or data.get("event") or data.get("type") or "").lower()
+    click = "click" in kind
+    dup_view = {k: v for k, v in data.items() if k != "secret"}
+    if await _is_duplicate({**dup_view, "net": "tads"}, keys=tuple(sorted(dup_view)) + ("net",)):
+        return web.Response(text="ok")                      # TADS retries / double-sends -> count once
+
+    s = None
+    if tid.isdigit():
+        s = await db.ads_col.find_one({"uid": int(tid), "status": "open", "net": "tads"})   # one open gate per user
+    key = chanbots.MAIN if not s or s.get("bk") is None else s["bk"]          # the bot this view belongs to (its own numbers)
+    inc = {"t_clk" if click else "t_imp": 1}
+    price = next((p for p in (_price(data.get(k)) for k in TADS_PRICE_KEYS) if p), 0.0)
+    if price and not click:
+        inc["t_rev"] = price                                # only when TADS really sends money; otherwise revenue = n/a
+    await db.earn_inc(**inc)
+    await db.bot_stat_inc(key, **inc)
+
+    if click or not s or not wid or str(s.get("tads") or "") != wid:        # only a VIEW of THIS widget confirms a session
+        return web.Response(text="ok")
+    if s.get("exp", 0) < now or not _attempt_live(s, now):
+        return web.Response(text="ok")
+    r = await db.ads_col.update_one(
+        {"_id": s["_id"], "status": "open", "net": "tads", "attempt_started": s["attempt_started"]},   # still the SAME attempt
+        {"$set": {"ad_seen": True, "ad_value": "tads", "ad_seen_at": now}})
+    if r.modified_count:
+        ev = _seen.get(s["_id"])
+        if ev:
+            ev.set()                                        # wake the Mini App's waiting status call right now
+    return web.Response(text="ok")
+
+
 async def page(request):
     sid = request.query.get("s", "")[:64]
-    s = await db.ads_col.find_one({"_id": sid}, {"zone": 1, "sdk": 1, "pv": 1}) if sid else None
+    s = await db.ads_col.find_one({"_id": sid}, {"zone": 1, "sdk": 1, "pv": 1, "net": 1, "tads": 1}) if sid else None
     boot = {**_cfg_of(s or {}), "support": SUP.url() or ""}   # zone / SDK of the bot that sent this button (baked in: no init round trip)
     return web.Response(text=PAGE.replace("__BOOT__", json.dumps(boot).replace("</", "<\\/")),
                         content_type="text/html", charset="utf-8", headers={
@@ -612,3 +869,5 @@ def setup_routes(app: web.Application):
     app.router.add_post("/api/ad/fail", api_fail)
     app.router.add_post("/api/ad/claim", api_claim)
     app.router.add_get("/monetag/postback", postback)
+    app.router.add_get("/tads/webhook", tads_webhook)      # TADS dashboard -> widget -> Webhook URL (GET or POST)
+    app.router.add_post("/tads/webhook", tads_webhook)

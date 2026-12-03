@@ -17,7 +17,7 @@ from telegram.ext import ContextTypes
 from database import db
 from database.db import settings as S
 from handlers import admin
-from utils.helpers import call, is_admin, notify_owner, render_caption, retry_seconds
+from utils.helpers import answer_soon, call, is_admin, notify_owner, render_caption, retry_seconds
 from utils import ads
 from utils import chanbots
 from utils import premium
@@ -40,21 +40,24 @@ _last_open: dict = {}         # user_id -> monotonic time of the last accepted l
 # ------------------------------------------------------------------ /start
 async def start_cmd(update, context: ContextTypes.DEFAULT_TYPE):
     user, msg = update.effective_user, update.effective_message
-    banned = await db.touch_user(user.id)      # register + ban check in ONE database round trip
+    token = context.args[0] if context.args else ""
+    if token:                                  # user row + link lookup in parallel (two DB round trips -> one wait)
+        banned, link = await asyncio.gather(db.touch_user(user.id), db.get_link(token))
+    else:
+        banned, link = await db.touch_user(user.id), None   # register + ban check in ONE database round trip
     context.user_data.clear()  # drop any half-finished admin prompt
 
     if banned and not is_admin(user.id):
         await msg.reply_text(head("🚫", "Banned", hl("YOU CANNOT USE THIS BOT.")))
         return
 
-    token = context.args[0] if context.args else ""
     if not token:
         if is_admin(user.id):
             await admin.send_panel(update, context)
         else:
             await send_gate(context, user, msg.chat_id, token="")
         return
-    await handle_token(context, user, msg.chat_id, token)
+    await handle_token(context, user, msg.chat_id, token, link)
 
 
 def _chan_of_bot(bot):
@@ -62,8 +65,9 @@ def _chan_of_bot(bot):
     return chanbots.runtime.chan_of(bot)
 
 
-async def handle_token(context, user, chat_id: int, token: str):
-    link = await db.get_link(token)
+async def handle_token(context, user, chat_id: int, token: str, link=None):
+    if link is None:                     # callers that already fetched it pass it in (saves one DB round trip)
+        link = await db.get_link(token)
     missing = []
     if link and not is_admin(user.id):   # admins bypass force-subscribe
         # the force-sub list of the Autoposter channel this link / bot belongs to (own list only)
@@ -132,15 +136,17 @@ async def check_callback(update, context):
             names = ", ".join(c["title"] for c in missing)[:150]
             await q.answer(f"❌ JOIN FIRST ▸ {names}", show_alert=True)
             return
-    await q.answer()
+    answer_soon(q)
     if token:
         link_task = asyncio.ensure_future(db.get_link(token))      # fetch while the old message is being deleted
+    else:
+        vip_task = asyncio.ensure_future(premium.status_line(user.id))
     try:
         await q.message.delete()
     except TelegramError:
         pass
     if not token:
-        vip = await premium.status_line(user.id)
+        vip = await vip_task
         await call(context.bot.send_message, q.message.chat_id,
                    head("✅", "Verified", "OPEN A FILE LINK TO GET YOUR FILES.\n\n"
                         + (vip if vip and premium.unlimited() else f"📊 LIMIT ▸ <b>{db.limit_value()}</b> LINKS PER DAY"

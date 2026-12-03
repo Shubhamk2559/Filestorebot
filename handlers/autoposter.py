@@ -1388,7 +1388,7 @@ async def show_chbot(update, context, cid: int, msg: str = ""):
                    _note(msg) + head("🤖", "Own Bot", "", of=ch["title"]) + "\n"
                    f"BOT ▸ <b>NOT CONNECTED</b> — THIS CHANNEL USES THE MAIN BOT <b>@{esc(main)}</b>\n\n"
                    "CONNECT A BOT TO MAKE IT THE BOT OF THIS CHANNEL: EVERY POST (OLD AND NEW) OPENS IT, "
-                   "AND IT GETS ITS OWN MONETAG ZONE ID AND POSTBACK URL.\n"
+                   "AND IT GETS ITS OWN MONETAG ZONE ID / POSTBACK URL AND TADS WIDGET ID.\n"
                    "ADD IT AS ADMIN IN THE DATABASE CHANNEL AFTERWARDS.",
                    kb([[U("🔑 Connect Bot", f"adm:apbtok:{cid}")]], U("🔙 Back", f"adm:apc:{cid}")))
         return
@@ -1403,6 +1403,8 @@ async def show_chbot(update, context, cid: int, msg: str = ""):
          ("DB CHANNEL ACCESS ▸ <b>OK ✅</b>" if ok else f"⚠️ {esc(why)}")),
         f"ZONE ID ▸ <b>{zone}</b>" if zone else f"ZONE ID ▸ <b>NOT SET</b> (MAIN ZONE <b>{ads.zone() or 'NOT SET'}</b> IS USED)",
         f"SERVER VERIFY ▸ <b>{onoff(b.get('verify', True) is not False)}</b>" + ("" if zone else " (MAIN SETTING)"),
+        (f"TADS WIDGET ▸ <b>{ads._widget_ok(b.get('tads'))}</b>" if ads._widget_ok(b.get("tads"))
+         else f"TADS WIDGET ▸ <b>NOT SET</b> (MAIN WIDGET <b>{ads.tads_widget() or 'NOT SET'}</b> IS USED)"),
         f"LAST POSTBACK ▸ <b>{ago(b.get('last_pb'))}</b>",
         f"USERS ▸ <b>{await db.bot_user_count(cid)}</b> · VIEWS 30D ▸ <b>{int(d30.get('views', 0))}</b>",
         f"EARNED ▸ TODAY <b>{_usd(since.get('rev'))}</b> · 30D <b>{_usd(d30.get('rev'))}</b>",
@@ -1416,6 +1418,7 @@ async def show_chbot(update, context, cid: int, msg: str = ""):
                kb(grid([("🔑 Change Token", f"adm:apbtok:{cid}"), ("✏️ Zone ID", f"adm:apbzone:{cid}"),
                         ("📡 Postback URL", f"adm:apbpb:{cid}"), ("🔗 SDK URL", f"adm:apbsdk:{cid}"),
                         (f"🛰 Verify: {onoff(b.get('verify', True) is not False)}", f"adm:apbver:{cid}"),
+                        ("🎯 TADS Widget", f"adm:apbtads:{cid}"),
                         ("📈 Ad Stats", f"adm:apbstat:{cid}"),
                         ("🔄 Refresh", f"adm:apbot:{cid}"), ("🔌 Disconnect", f"adm:apbdis:{cid}")]),
                   U("🔙 Back", f"adm:apc:{cid}")))
@@ -1527,6 +1530,41 @@ async def st_ap_botzone(update, context):
     await db.ap_set_bot(cid, zone="" if z == "-" else z)
     context.user_data.pop("state", None)
     await msg.reply_text(styled("✅ ZONE ID SAVED." if z != "-" else "✅ THIS BOT NOW USES THE MAIN ZONE."),
+                         reply_markup=K.back(f"apbot:{cid}"))
+
+
+@action("apbtads")
+@owner_only
+async def a_apbtads(update, context, args):
+    cid = int(args[0])
+    ch, b = await _chbot_ctx(update, cid)
+    if not ch:
+        return
+    if not b.get("token"):
+        await show_chbot(update, context, cid, "⚠️ CONNECT THE BOT FIRST.")
+        return
+    context.user_data["ap_cid"] = cid
+    await ask(update, context, "ap_btads",
+              head("🎯", "TADS Widget ID", f"NOW ▸ <code>{ads._widget_ok(b.get('tads')) or 'NOT SET'}</code>\n\n"
+                                           "SEND THE TADS <b>WIDGET ID</b> OF THIS BOT (FULLSCREEN WIDGET).\n"
+                                           f"SEND <code>-</code> TO USE THE MAIN WIDGET (<code>{ads.tads_widget() or 'NOT SET'}</code>).\n"
+                                           "THE WEBHOOK URL IS THE MAIN ONE (MONETIZATION ▸ ADS ▸ NETWORKS & LIMITS ▸ WEBHOOK URL).",
+                   of=ch["title"]))
+
+
+@state("ap_btads")
+async def st_ap_btads(update, context):
+    msg = update.effective_message
+    cid = context.user_data.get("ap_cid")
+    w = (msg.text or "").strip()
+    if not is_owner(update.effective_user.id) or cid is None:
+        return
+    if w != "-" and not ads._widget_ok(w):
+        await msg.reply_text("⚠️ SEND THE WIDGET ID (LETTERS / DIGITS ONLY) OR <code>-</code>.", reply_markup=K.cancel())
+        return
+    await db.ap_set_bot(cid, tads="" if w == "-" else w)
+    context.user_data.pop("state", None)
+    await msg.reply_text(styled("✅ TADS WIDGET ID SAVED." if w != "-" else "✅ THIS BOT NOW USES THE MAIN TADS WIDGET."),
                          reply_markup=K.back(f"apbot:{cid}"))
 
 

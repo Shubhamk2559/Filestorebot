@@ -59,6 +59,23 @@ def owner_only(func):
     return wrapper
 
 
+# ------------------------------------------------------------ instant button feedback
+_bg: set = set()
+
+
+def answer_soon(q, *args, **kwargs):
+    """Stop the button's loading spinner WITHOUT making the real work wait for that round trip.
+    answerCallbackQuery runs in the background while the screen is already being edited / built."""
+    async def _go():
+        try:
+            await q.answer(*args, **kwargs)
+        except TelegramError:                       # query too old / already answered: nothing to do
+            pass
+    t = asyncio.ensure_future(_go())
+    _bg.add(t)
+    t.add_done_callback(_bg.discard)
+
+
 # ------------------------------------------------------------ flood control
 def retry_seconds(e: RetryAfter) -> float:
     ra = e.retry_after

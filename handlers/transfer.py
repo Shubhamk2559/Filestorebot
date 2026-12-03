@@ -187,8 +187,7 @@ async def a_trouty(update, context, args):
     try:
         if T.busy():
             T.CURRENT.request_stop()
-        cb = getattr(T, "clean_busy", None)      # older utils/transfer.py has no wipe/delete jobs
-        if cb and cb():
+        if T.clean_busy():
             T.CLEAN.stop = True
     except Exception:
         log.exception("could not stop running job before logout")

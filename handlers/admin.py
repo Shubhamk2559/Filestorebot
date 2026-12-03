@@ -28,6 +28,7 @@ from utils import ads
 from utils import chats as CH
 from utils import keyboards as K
 from utils.helpers import (
+    answer_soon,
     admin_only,
     owner_only,
     is_admin,
@@ -204,7 +205,7 @@ async def callback_router(update, context):
         await q.answer("UNKNOWN ACTION")
         return
     if name not in SELF_ANSWER:
-        await q.answer()
+        answer_soon(q)                       # spinner stops now; the screen below is built in parallel
     if name not in ("batchdone", "noop"):
         context.user_data.pop("state", None)
     try:
@@ -601,9 +602,9 @@ async def a_ads(update, context, args):
     a = args[0] if args else ""
 
     if a == "t":
-        if not S.get("ads_enabled") and not ads.zone() and not await db.ap_channels_col.count_documents(
-                {"bot.zone": {"$exists": True, "$ne": ""}}):
-            msg = "⚠️ SET THE MONETAG ZONE ID FIRST (MAIN OR A CHANNEL BOT'S)."
+        if not S.get("ads_enabled") and not ads.zone() and not ads.tads_widget() and not await db.ap_channels_col.count_documents(
+                {"$or": [{"bot.zone": {"$exists": True, "$ne": ""}}, {"bot.tads": {"$exists": True, "$ne": ""}}]}):
+            msg = "⚠️ SET A MONETAG ZONE ID OR A TADS WIDGET ID FIRST (MAIN OR A CHANNEL BOT'S)."
         else:
             await S.set("ads_enabled", not S.get("ads_enabled"))
     elif a == "nf":
@@ -640,8 +641,10 @@ async def a_ads(update, context, args):
     warns = []
     if not ads.mini_app_ready():
         warns.append("BASE_URL MUST BE A PUBLIC HTTPS URL.")
-    if not ads.zone():
-        warns.append("MONETAG ZONE ID IS NOT SET.")
+    if not ads.zone() and not ads.tads_widget():
+        warns.append("NO AD NETWORK IS SET (MONETAG ZONE ID / TADS WIDGET ID).")
+    elif not ads.zone():
+        warns.append("MONETAG ZONE ID IS NOT SET (ONLY TADS RUNS).")
     if S.get("ads_nofill_free"):
         warns.append("FREE FILES ON NO-FILL ARE ON (USERS CAN SKIP ADS WHEN NO AD LOADS). TURN OFF FOR STRICT MODE.")
     if on and S.get("ads_postback") and not S.get("ads_last_postback"):
@@ -656,7 +659,8 @@ async def a_ads(update, context, args):
                note(msg) + head("📺", "Ads (Main Bot)", "THIS IS THE MAIN BOT'S ZONE. EACH AUTOPOSTER CHANNEL CAN HAVE ITS OWN BOT WITH ITS OWN ZONE: 🤖 CHANNEL BOTS.")
                + "".join(f"\n⚠️ {w}" for w in warns),
                kb([[ub("🔕 Turn OFF" if on else "🔔 Turn ON", "adm:ads:t")]]
-                  + grid([(f"🎁 No-fill free: {st('ads_nofill_free')}", "adm:ads:nf"), ("🤖 Channel Bots", "adm:apbots")])
+                  + grid([("🔀 Networks & Limits", "adm:adsnet"), (f"🎁 No-fill free: {st('ads_nofill_free')}", "adm:ads:nf"),
+                          ("🤖 Channel Bots", "adm:apbots")])
                   + grid([("✏️ Zone ID", "adm:ads:zone"), ("🔗 SDK URL", "adm:ads:sdk"),
                           (f"🛰 Verify: {st('ads_postback')}", "adm:ads:pb"),
                           (f"🛡 AdBlock: {st('ads_block_adblock')}", "adm:ads:ab"),
@@ -682,8 +686,10 @@ async def show_ads_stats(update):
                     f"✅ VERIFIED ▸ <b>{st.get('verified', 0)}</b>\n"
                     f"🎁 FREE FILES ▸ <b>{st.get('fallback', 0)}</b>\n"
                     f"🚫 BLOCKED ▸ <b>{st.get('blocked', 0)}</b>\n"
+                    f"🔀 NETWORK SWITCHES (NO-FILL) ▸ <b>{st.get('switched', 0)}</b>\n"
                     "<i>MAIN + CHANNEL BOTS TOGETHER. PER BOT: AUTOPOSTER ▸ CHANNEL ▸ 🤖 BOT ▸ 📈 AD STATS.</i>\n\n"
                     f"🛰 LAST POSTBACK (MAIN) ▸ <b>{ago(S.get('ads_last_postback'))}</b>\n"
+                    f"🛰 LAST TADS WEBHOOK ▸ <b>{ago(S.get('tads_last_webhook'))}</b>\n"
                     f"🔁 NO-FILL TRIES ▸ <b>{S.get('ads_tries')}</b> (MAX {ads.FALLBACK_DAILY} / USER / DAY)"),
                kb(grid([("🔄 Refresh", "adm:ads:stat"), ("🔙 Back", "adm:ads")])))
 
@@ -708,6 +714,139 @@ async def st_ads_sdk(update, context):
         return
     await S.set("ads_sdk_url", u)
     await done(update, context, "✅ SDK URL SAVED.", "ads")
+
+
+# ===================================================================== ads: networks (Monetag / TADS), rotation weight, daily cap, min gap
+
+def _off(n: int, unit: str = "") -> str:
+    return "OFF" if not n else f"{n}{unit}"
+
+
+async def show_adsnet(update, msg: str = ""):
+    wd = ads.weights()
+    tot = (wd["monetag"] + wd["tads"]) or 1
+    mt_pct = round(wd["monetag"] * 100 / tot)
+    warns = []
+    if ads.tads_widget() and S.get("tads_enabled") is not False and not S.get("tads_last_webhook"):
+        warns.append("NO TADS WEBHOOK YET. PASTE THE WEBHOOK URL IN THE TADS DASHBOARD (🛰 WEBHOOK URL). WITHOUT IT NO TADS AD CAN BE CONFIRMED.")
+    if not ads.tads_widget():
+        warns.append("TADS WIDGET ID IS NOT SET: ONLY MONETAG RUNS.")
+    if not ads.zone():
+        warns.append("MONETAG ZONE ID IS NOT SET: ONLY TADS RUNS.")
+    await show(update,
+               note(msg) + head("🔀", "Networks & Limits",
+                                "EVERY AD COMES FROM THE OTHER NETWORK THAN THE USER'S LAST ONE (ALSO INSIDE A MULTI-AD LINK). "
+                                "THE WEIGHT ONLY DECIDES THE FIRST AD OF A USER'S DAY. NO FILL = ONE AUTOMATIC SWITCH.\n\n"
+                                f"MONETAG ▸ <b>{onoff(S.get('monetag_enabled') is not False)}</b> · ZONE <code>{esc(ads.zone()) or 'NOT SET'}</code>\n"
+                                f"TADS ▸ <b>{onoff(S.get('tads_enabled') is not False)}</b> · WIDGET <code>{esc(ads.tads_widget()) or 'NOT SET'}</code>\n"
+                                f"WEIGHT ▸ MONETAG <b>{mt_pct}%</b> · TADS <b>{100 - mt_pct}%</b>\n"
+                                f"AD CAP / USER / DAY ▸ <b>{_off(ads.daily_cap())}</b> (BOTH NETWORKS)\n"
+                                f"MIN GAP BETWEEN ADS ▸ <b>{_off(ads.min_gap(), ' MIN')}</b>\n"
+                                f"LAST TADS WEBHOOK ▸ <b>{ago(S.get('tads_last_webhook'))}</b>")
+               + "".join(f"\n⚠️ {w}" for w in warns),
+               kb(grid([(f"🟦 Monetag: {onoff(S.get('monetag_enabled') is not False)}", "adm:adsnet:mt"),
+                        (f"🎯 TADS: {onoff(S.get('tads_enabled') is not False)}", "adm:adsnet:tt"),
+                        ("⚖️ Weight", "adm:adsnet:w"), ("✏️ TADS Widget ID", "adm:adsnet:wid"),
+                        ("🛰 Webhook URL", "adm:adsnet:url"), ("🔑 New Secret", "adm:adsnet:newsec"),
+                        ("📺 Ad Cap / Day", "adm:adsnet:cap"), ("⏱ Min Gap", "adm:adsnet:gap")]),
+                  ub("🔙 Back", "adm:ads")))
+
+
+async def show_tads_webhook(update, msg: str = ""):
+    await show(update,
+               note(msg) + head("🛰", "TADS Webhook URL",
+                                "TADS DASHBOARD → PUBLISHER → WIDGETS → YOUR WIDGET → WEBHOOK URL:\n"
+                                f"<code>{esc(await ads.tads_webhook_url())}</code>\n\n"
+                                "KEEP THE <code>?secret=</code> PART. TADS SENDS <code>telegram_id</code> AND <code>widget_id</code> "
+                                "(GET OR POST). A MAIN BOT AND EVERY CHANNEL BOT USE THIS SAME URL."),
+               kb(grid([("🔑 New Secret", "adm:adsnet:newsec"), ("🔙 Back", "adm:adsnet")])))
+
+
+@action("adsnet")
+@owner_only
+async def a_adsnet(update, context, args):
+    a = args[0] if args else ""
+    msg = ""
+    if a == "mt":
+        await S.set("monetag_enabled", S.get("monetag_enabled") is False)
+    elif a == "tt":
+        await S.set("tads_enabled", S.get("tads_enabled") is False)
+    elif a == "url":
+        await show_tads_webhook(update)
+        return
+    elif a == "newsec":
+        await S.set("tads_secret", "")
+        await ads.ensure_tads_secret()
+        await show_tads_webhook(update, "🔑 NEW SECRET CREATED. PASTE THE NEW URL IN TADS.")
+        return
+    elif a == "w":
+        await ask(update, context, "ads_weight",
+                  head("⚖️", "Weight", f"NOW ▸ MONETAG <b>{ads.weights()['monetag']}</b> · TADS <b>{ads.weights()['tads']}</b>\n\n"
+                                       "SEND THE <b>MONETAG SHARE IN %</b> FOR THE FIRST AD OF A USER'S DAY (0-100). "
+                                       "TADS GETS THE REST. EXAMPLE: <code>50</code>."))
+        return
+    elif a == "wid":
+        await ask(update, context, "ads_tads_widget",
+                  head("✏️", "TADS Widget ID", f"NOW ▸ <code>{esc(ads.tads_widget()) or 'NOT SET'}</code>\n\n"
+                                               "SEND THE <b>WIDGET ID</b> OF YOUR FULLSCREEN WIDGET (TADS DASHBOARD → PUBLISHER → WIDGETS → #ID).\n"
+                                               "SEND <code>-</code> TO REMOVE IT (ONLY MONETAG RUNS THEN)."))
+        return
+    elif a == "cap":
+        await ask(update, context, "ads_cap",
+                  head("📺", "Ad Cap / Day", f"NOW ▸ <b>{_off(ads.daily_cap())}</b>\n\n"
+                                             "SEND THE MAX NUMBER OF ADS ONE USER CAN WATCH PER DAY (BOTH NETWORKS TOGETHER). "
+                                             "<code>0</code> = OFF."))
+        return
+    elif a == "gap":
+        await ask(update, context, "ads_gap",
+                  head("⏱", "Min Gap", f"NOW ▸ <b>{_off(ads.min_gap(), ' MIN')}</b>\n\n"
+                                       "SEND THE MINIMUM MINUTES BETWEEN TWO ADS OF ONE USER. <code>0</code> = OFF."))
+        return
+    await show_adsnet(update, msg)
+
+
+@state("ads_weight")
+async def st_ads_weight(update, context):
+    t = (update.effective_message.text or "").strip().rstrip("%")
+    if not t.isdigit() or not 0 <= int(t) <= 100:
+        await warn(update, "SEND A NUMBER FROM 0 TO 100.")
+        return
+    await S.set("ads_w_monetag", int(t))
+    await S.set("ads_w_tads", 100 - int(t))
+    await done(update, context, f"✅ WEIGHT SAVED ▸ MONETAG <b>{t}%</b> · TADS <b>{100 - int(t)}%</b>", "adsnet")
+
+
+@state("ads_tads_widget")
+async def st_ads_tads_widget(update, context):
+    w = (update.effective_message.text or "").strip()
+    if w != "-" and not ads._widget_ok(w):
+        await warn(update, "SEND THE WIDGET ID (LETTERS / DIGITS ONLY) OR <code>-</code>.")
+        return
+    await S.set("tads_widget", "" if w == "-" else w)
+    if w != "-":
+        await ads.ensure_tads_secret()
+    await done(update, context, "✅ TADS WIDGET ID SAVED. NEXT: 🛰 WEBHOOK URL → PASTE IT IN THE TADS DASHBOARD." if w != "-"
+               else "✅ TADS WIDGET ID REMOVED. ONLY MONETAG RUNS.", "adsnet")
+
+
+@state("ads_cap")
+async def st_ads_cap(update, context):
+    t = (update.effective_message.text or "").strip()
+    if not t.isdigit() or int(t) > 1000:
+        await warn(update, "SEND A NUMBER (0 = OFF).")
+        return
+    await S.set("ads_daily_cap", int(t))
+    await done(update, context, f"✅ AD CAP SAVED ▸ <b>{_off(int(t))}</b>", "adsnet")
+
+
+@state("ads_gap")
+async def st_ads_gap(update, context):
+    t = (update.effective_message.text or "").strip()
+    if not t.isdigit() or int(t) > 1440:
+        await warn(update, "SEND MINUTES (0 = OFF).")
+        return
+    await S.set("ads_min_gap", int(t))
+    await done(update, context, f"✅ MIN GAP SAVED ▸ <b>{_off(int(t), ' MIN')}</b>", "adsnet")
 
 
 # ===================================================================== batch + links

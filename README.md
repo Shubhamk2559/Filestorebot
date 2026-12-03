@@ -162,8 +162,28 @@ Offline UI test (no Telegram / MongoDB needed): `python3 tests/test_ui.py`
 ## Ads (Monetag) + one OWN bot per Autoposter channel
 
 Adsgram is **removed completely** (code, panel buttons, settings, stats; old Adsgram data is deleted from MongoDB on start-up).
-Ads are Monetag only. Panel -> Monetization -> Ads is the **main bot's** zone. Buttons: 🎁 No-fill free (OFF = no ad, no files),
+Ads come from **two networks: Monetag and TADS.me**. Panel -> Monetization -> Ads is the **main bot's** zone. Buttons: 🎁 No-fill free (OFF = no ad, no files),
 ✏️ Zone ID, 🔗 SDK URL, 🛰 Verify, 🛡 AdBlock, 🧪 Test, 🔑 New Secret, 📡 Postback URL, 📈 Ad Stats, 🤖 Channel Bots.
+
+### TADS.me (2nd network), rotation, cap
+Panel -> Monetization -> Ads -> **🔀 Networks & Limits** (owner only):
+
+| Button | What it does |
+|---|---|
+| 🟦 Monetag / 🎯 TADS | network ON / OFF |
+| ✏️ TADS Widget ID | main fullscreen widget id (TADS dashboard -> Publisher -> Widgets -> #ID). No id = TADS is never used (Monetag only, as before) |
+| 🛰 Webhook URL / 🔑 New Secret | paste the URL (`/tads/webhook?secret=...`) in the widget's *Webhook URL* field in the TADS dashboard. Without it no TADS ad can be confirmed |
+| ⚖️ Weight | share of the FIRST ad of a user's day (default 50/50). After that the networks alternate |
+| 📺 Ad Cap / Day | max verified ads per user per day, both networks together (default 5, 0 = off) |
+| ⏱ Min Gap | minutes between two ad gates of one user (default 10, 0 = off) |
+
+* Every ad of a user comes from the OTHER network than his last one; in a multi-ad link every ad flips the network.
+* No fill on one network = one automatic switch to the other one inside the same session (no error shown). Both no-fill = the old
+  *No-fill free* logic (FALLBACK_DAILY). `MAX_ATTEMPTS = 3` per session.
+* A channel bot can have its own TADS widget id (Autoposter -> channel -> 🤖 Own Bot -> 🎯 TADS Widget); none = the main widget.
+* TADS is confirmed by its webhook only (uid == telegram_id, session net == tads, widget matches, open session, attempt running,
+  ad lasted >= 4 s). Monetag stays confirmed by its postback.
+* 🌐 By Network (Earnings): ads, clicks, revenue and CPM per network. TADS revenue shows `n/a` when TADS sends no price.
 
 ### Own bot per channel
 Autoposter -> channel -> **🤖 Own Bot** (owner only), or Monetization -> Ads -> 🤖 Channel Bots:

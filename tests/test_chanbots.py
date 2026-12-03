@@ -2,7 +2,7 @@
 tests/test_chanbots.py - one OWN bot (token + Monetag zone + postback) per Autoposter channel.
 Reuses the in-memory Mongo / Telegram stubs of test_channel_opts.py. Run:  python tests/test_chanbots.py
 """
-import asyncio, copy, hashlib, hmac, json, os, time
+import asyncio, hashlib, hmac, json, os, time
 from urllib.parse import urlencode
 from unittest.mock import AsyncMock, MagicMock
 

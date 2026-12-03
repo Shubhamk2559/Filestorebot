@@ -90,6 +90,16 @@ DEFAULTS = {
     "ads_last_postback": 0,
     "ads_admin_test": False,      # show the ad gate to admins too (for testing)
     "ads_nofill_free": False,     # give files without an ad when the zone has no ad (False = never, strongest)
+    # ---- 2nd ad network TADS.me (fullscreen REWARDED widget, verified by its webhook) + per-ad rotation + caps (utils/ads.py)
+    "monetag_enabled": True,      # network switch: Monetag (also needs a zone id)
+    "tads_enabled": True,         # network switch: TADS (used ONLY when a widget id is set: main one or the channel bot's own)
+    "tads_widget": "",            # MAIN TADS widget id (a channel bot can have its own, ap_channels.<id>.bot.tads)
+    "tads_secret": "",            # secret in the TADS webhook URL (/tads/webhook?secret=...), generated in the panel
+    "tads_last_webhook": 0,
+    "ads_w_monetag": 50,          # weight of the FIRST ad of the day (after that the networks alternate)
+    "ads_w_tads": 50,
+    "ads_daily_cap": 5,           # max ads per user per day, both networks together (0 = off)
+    "ads_min_gap": 10,            # minutes between two ad gates of one user (0 = off)
     # ---- Support Bot (handlers/support.py): a second bot, one forum topic per user
     "support_token": "",          # token of the Support Bot (sent by the owner in the panel)
     "support_username": "",
@@ -140,7 +150,7 @@ class SettingsCache:
 
     async def reset(self, keep=("admins", "db_channel", "ads_secret", "bk_last", "imgbb_key", "imgbb_keys", "telegraph_token",
                                                  "support_token", "support_username", "support_enabled", "support_group",
-                                                 "support_in_posts", "support_btn", "home_channel",
+                                                 "support_in_posts", "support_btn", "home_channel", "tads_secret",
                                                  "prem_enabled", "prem_plans", "prem_api_key", "prem_secret", "prem_unlimited",
                                                  "prem_last_webhook")):
         """Restore defaults but keep admins and the database channel."""
@@ -217,14 +227,6 @@ async def drop_legacy():
 
 
 # ---------------------------------------------------------------- users
-async def add_user(user_id: int):
-    await users_col.update_one(
-        {"_id": user_id},
-        {"$set": {"blocked": False}, "$setOnInsert": {"joined": time.time(), "banned": False}},
-        upsert=True,
-    )
-
-
 async def touch_user(user_id: int) -> bool:
     """Register / refresh the user in ONE round trip. Returns True if the user is banned."""
     doc = await users_col.find_one_and_update(
@@ -383,12 +385,6 @@ async def get_link(token: str):
 
 
 LINK_CACHE: dict = {}   # token -> (time, link doc); utils/web.py reads it, purge_link() clears it
-
-
-async def delete_link(token: str):
-    """Revoke ONE link (plain). Use purge_link() to remove it from the whole database."""
-    await links_col.delete_one({"_id": token})
-    LINK_CACHE.pop(token, None)
 
 
 async def purge_link(token: str, posts: bool = True, _seen=None) -> list:
@@ -587,28 +583,10 @@ async def claim_quota(user_id: int, n: int = 1):
     return 0, limit
 
 
-async def reserve_quota(user_id: int, wanted: int = 1) -> int:
-    """Kept for compatibility."""
-    granted, _ = await claim_quota(user_id, wanted)
-    return granted
-
-
 async def refund_quota(user_id: int, n: int):
     """Give back a link count that was reserved but could not be delivered."""
     if n > 0:
         await usage_col.update_one({"_id": f"{user_id}:{_today()}", "used": {"$gte": n}}, {"$inc": {"used": -n}})
-
-
-# ---------------------------------------------------------------- per-link progress (for links bigger than the daily limit)
-async def get_progress(user_id: int, token: str) -> int:
-    doc = await users_col.find_one({"_id": user_id}, {"prog": 1})
-    return int(((doc or {}).get("prog") or {}).get(token, 0))
-
-
-async def set_progress(user_id: int, token: str, n: int):
-    """n = how many files of this link the user already got; 0 clears it (link finished)."""
-    op = {"$set": {f"prog.{token}": n}} if n else {"$unset": {f"prog.{token}": ""}}
-    await users_col.update_one({"_id": user_id}, op, upsert=True)
 
 
 async def used_today(user_id: int) -> int:
@@ -828,20 +806,8 @@ async def ap_counts(cid: int):
     return total, posted
 
 
-async def ap_pending(cid: int, limit: int):
-    return await ap_posts_col.find({"chan": cid, "posted": False}).sort("seq", 1).limit(limit).to_list(limit)
-
-
-async def ap_pending_count(cid: int) -> int:
-    return await ap_posts_col.count_documents({"chan": cid, "posted": False})
-
-
 async def ap_mark_posted(token: str):
     await ap_posts_col.update_one({"_id": token}, {"$set": {"posted": True, "posted_at": time.time()}})
-
-
-async def ap_delete_post(token: str):
-    await ap_posts_col.delete_one({"_id": token})
 
 
 async def ap_wipe(cid: int, only_posted: bool = False, links: bool = False):
@@ -864,10 +830,6 @@ async def ap_wipe(cid: int, only_posted: bool = False, links: bool = False):
                 await files_col.delete_many({"code": code})
     await ap_channels_col.update_one({"_id": cid}, {"$set": {"queue_state": _blank_queue()}})
     return len(docs), msg_ids
-
-
-async def ap_reset(cid: int):
-    await ap_posts_col.update_many({"chan": cid}, {"$set": {"posted": False, "posted_at": None}})
 
 
 # ---- shuffled queue (cycle = every post once in random order; cursor = how far the cycle has got)
