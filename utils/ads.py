@@ -358,8 +358,10 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
             "TAP THE BUTTON AND WATCH TILL THE END. YOUR FILES ARRIVE HERE.\n"
             "⚠️ TURN OFF ANY <b>AD BLOCKER / PRIVATE DNS</b> FIRST."
             + ("\n\n💎 OR GO <b>PREMIUM</b>: NO ADS, FILES ARRIVE AT ONCE." if premium.ready() else ""),
-            reply_markup=M([[B("🎬 WATCH AD & GET FILES",
-                               web_app=WebAppInfo(url=f"{config.BASE_URL}/ad?s={sid}"))]] + premium.row() + SUP.row(link["_id"])),
+            reply_markup=M([[B("🎬 WATCH AD & GET FILES", url=f"{config.MINIAPP_LINK}?startapp={sid}")
+                             if (config.MINIAPP_LINK and bk is None) else
+                             B("🎬 WATCH AD & GET FILES", web_app=WebAppInfo(url=f"{config.BASE_URL}/ad?s={sid}"))]]
+                           + premium.row() + SUP.row(link["_id"])),
             parse_mode=ParseMode.HTML)
         await db.ads_col.update_one({"_id": sid}, {"$set": {"msg_id": msg.message_id}})
         await db.stat_inc(gates=1)

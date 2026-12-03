@@ -111,6 +111,10 @@ PAGE = r"""<!doctype html>
 var tg = window.Telegram && window.Telegram.WebApp;
 var $ = function(id){return document.getElementById(id)};
 var sid = new URLSearchParams(location.search).get("s") || "";
+/* opened as a direct-link Mini App (t.me/bot/app?startapp=SID): the session id is in start_param -> reload once with ?s=, keep the Telegram hash */
+if(!sid && tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param){
+  location.replace("/ad?s="+encodeURIComponent(tg.initDataUnsafe.start_param)+location.hash); return;
+}
 var BOOT = __BOOT__;               /* settings baked in by the server -> no init round trip before we start */
 var PRELOAD = true;                /* ask the ad SDK to fetch the ad in the background while we check things */
 var cfg = BOOT, sdkReady = false, sdkTag = null, sdkNet = "", tadsCtl = null, tadsCb = {};
@@ -214,7 +218,7 @@ function tadsController(){
   if(tadsCtl) return tadsCtl;
   var wid=/^\d+$/.test(cfg.widget)?Number(cfg.widget):cfg.widget;
   tadsCtl=window.tads.init({
-    widgetId:wid, type:"fullscreen", debug:false,
+    widgetId:wid, id:wid, type:"fullscreen", debug:false,
     onShowReward:function(r){ if(tadsCb.show) tadsCb.show(r); },      /* the user watched the whole ad */
     onAdsNotFound:function(){ if(tadsCb.none) tadsCb.none(); }         /* no-fill: handled silently by the server (switch network) */
   });

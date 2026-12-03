@@ -28,6 +28,10 @@ API_HASH = os.getenv("API_HASH", "")
 # Public https URL of this deployment, no trailing slash (e.g. https://myapp.koyeb.app). Needed for the ads Mini App / web panel / permanent links.
 BASE_URL = os.getenv("BASE_URL", "").strip().rstrip("/")
 
+# Optional: direct link of the MAIN bot's registered Mini App (BotFather /newapp, URL = BASE_URL/ad), e.g. https://t.me/managedesi_bot/ad
+# When set, the "WATCH AD" button opens it as a real Telegram Mini App (some ad networks, e.g. TADS, only serve ads there).
+MINIAPP_LINK = os.getenv("MINIAPP_LINK", "").strip().rstrip("/")
+
 # Cloudflare Worker that makes every share link permanent (see cloudflare-worker/worker.js). Optional.
 WORKER_URL = os.getenv("WORKER_URL", "").strip().rstrip("/")
 WORKER_SECRET = os.getenv("WORKER_SECRET", "").strip()
