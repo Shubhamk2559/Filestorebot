@@ -193,9 +193,8 @@ async def telegraph_page(session: aiohttp.ClientSession, title: str, urls: list)
     body = json.dumps(content)
     if len(body.encode()) > 60000:
         raise RuntimeError(f"Telegraph article too big ({len(urls)} images)")
-    async with session.post(f"{TELEGRAPH}/createPage", data={
-            "access_token": token, "title": title, "content": body, "return_content": "false"}) as r:
-        js = await r.json(content_type=None)
+    js = await PV.telegraph_api("createPage", {
+        "access_token": token, "title": title, "content": body, "return_content": "false"})
     if not js.get("ok"):
         raise RuntimeError(f"telegraph: {js.get('error')}")
     return js["result"]["url"]
