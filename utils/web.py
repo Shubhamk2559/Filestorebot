@@ -47,6 +47,9 @@ async def open_link(request: web.Request) -> web.StreamResponse:
     c = request.query.get("c", "")
     if re.fullmatch(r"-?\d{1,20}", c):             # posted in this channel: ITS bot, or the main bot when it has none
         cb = chanbots.runtime.username(int(c))
+        if not cb:                                # that channel was moved to a new one: its bot follows
+            mv = await db.ap_channels_col.find_one({"moved_from": int(c)}, {"_id": 1})
+            cb = chanbots.runtime.username(mv["_id"]) if mv else None
     else:                                         # old / worker links: the bot of the channel the link was made for
         cb = chanbots.runtime.handoff(link)
     if cb:

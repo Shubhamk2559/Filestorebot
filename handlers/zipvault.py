@@ -176,6 +176,7 @@ async def _next(update, context, cid: int, note: str = ""):
     skip = ud.get("zv_skip") or []
     b = await ZV.next_waiting(cid, skip)
     ud["zv_thumbs"] = []
+    ud["zv_msgids"] = []
     if not b:
         for k in ("state", "zv_bid", "zv_thumbs", "zv_status"):
             ud.pop(k, None)
@@ -231,6 +232,7 @@ async def st_zv_thumb(update, context):
         await msg.reply_text("⚠️ SEND AN IMAGE (PHOTO OR IMAGE FILE), OR USE THE BUTTONS.", reply_markup=_thumb_kb(cid))
         return
     ud.setdefault("zv_thumbs", []).append(it)
+    ud.setdefault("zv_msgids", []).append((msg.chat_id, msg.message_id))
     st = ud.get("zv_status")
     if st and time.time() - ud.get("zv_ts", 0) > 1.2:
         ud["zv_ts"] = time.time()
@@ -242,6 +244,16 @@ async def st_zv_thumb(update, context):
                     chat_id=st[0], message_id=st[1], reply_markup=_thumb_kb(cid), parse_mode="HTML")
             except Exception:
                 pass
+
+
+async def _purge_thumbs(context):
+    """Thumbnail accepted: delete the admin's thumbnail image messages from the chat."""
+    ids = context.user_data.pop("zv_msgids", None) or []
+    for chat_id, mid in ids:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=mid)
+        except Exception:
+            pass  # too old / no rights: never block the flow
 
 
 async def _current(update, context):
@@ -274,6 +286,7 @@ async def a_zvdone(update, context, args):
         log.exception("make_posts failed")
         await _screen(update, context, b, f"⚠️ <code>{html.escape(str(e)[:200])}</code>\n\n")
         return
+    await _purge_thumbs(context)
     await _next(update, context, b["chan"], f"✅ {n} POST(S) CREATED FOR “{html.escape(b['name'])}”.\n\n")
 
 
@@ -304,7 +317,7 @@ async def a_zvskip(update, context, args):
 async def a_zvstop(update, context, args):
     ud = context.user_data
     cid = ud.get("zv_cid")
-    for k in ("state", "zv_bid", "zv_thumbs", "zv_skip", "zv_status", "zv_cid"):
+    for k in ("state", "zv_bid", "zv_thumbs", "zv_msgids", "zv_skip", "zv_status", "zv_cid"):
         ud.pop(k, None)
     rest = await ZV.waiting_count(cid) if cid is not None else 0
     await show(update, f"⏹ <b>THUMBNAILS</b>\n\nSTOPPED. {rest} FOLDER(S) STILL WAIT FOR A THUMBNAIL.",

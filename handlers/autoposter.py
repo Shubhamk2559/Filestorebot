@@ -142,6 +142,7 @@ async def show_channel(update, cid: int, note: str = ""):
                    [U("🗂 Queue", f"adm:apq:{cid}"), U("🔀 Reshuffle", f"adm:apresh:{cid}")],
                    [U("🔁 Mode", f"adm:apmode:{cid}"), U("⏸ Turn OFF" if on else "▶️ Turn ON", f"adm:apon:{cid}")],
                    [U("🧹 Wipe", f"adm:apwipe:{cid}"), U("🗑 Remove", f"adm:aprm:{cid}")],
+                   [U("🚚 Move To New Channel", f"adm:apmove:{cid}")],
                    [U("🔙 Back", "adm:ap")],
                ]))
 
@@ -1150,6 +1151,79 @@ async def a_apwipey(update, context, args):
     n, ids = await db.ap_wipe(cid, only_posted=mode[0] == "p", links=mode[1] == "1")
     await drop_channel_msgs(context.bot, ids)
     await show_channel(update, cid, f"🧹 {n} POST(S) DELETED.\n\n")
+
+
+# ===================================================================== move to a new channel
+@action("apmove")
+async def a_apmove(update, context, args):
+    """Old channel suspended? Shift ALL its posts + settings to another channel."""
+    cid = int(args[0])
+    ch = await db.ap_get_channel(cid)
+    if not ch:
+        await _gone(update)
+        return
+    total, posted = await db.ap_counts(cid)
+    context.user_data["mv_from"] = cid
+    await ask_chat(update, context, "ap_move",
+                   f"🚚 <b>MOVE ▸ {html.escape(ch['title'])}</b>\n\n📚 {total} POSTS · ✅ {posted} · ⏳ {total - posted}\n"
+                   "POSTS, QUEUE, TIMINGS, CAPTION, BUTTON, THUMBNAIL, ADS, LIMIT, FORCE-SUB, SHARE GROUP AND OWN BOT "
+                   "ALL MOVE TO THE NEW CHANNEL.\n\nWHICH CHANNEL SHOULD TAKE OVER?",
+                   channel=True, group=True)
+
+
+@state("ap_move")
+async def st_ap_move(update, context):
+    old = context.user_data.get("mv_from")
+    chat = await resolve_channel(update, context, need_post=True)
+    if not chat or old is None:
+        return
+    if chat.id == old:
+        await update.effective_message.reply_text("⚠️ THAT IS THE SAME CHANNEL. PICK ANOTHER ONE.", reply_markup=K.cancel())
+        context.user_data["state"] = "ap_move"
+        return
+    tgt = await db.ap_get_channel(chat.id)
+    if tgt and tgt.get("moved_from") != old and (tgt.get("group") or (await db.ap_counts(chat.id))[0]):
+        await update.effective_message.reply_text(
+            "⚠️ THAT CHANNEL ALREADY HAS POSTS / A SHARE GROUP. PICK AN EMPTY OR NEW CHANNEL.", reply_markup=K.cancel())
+        context.user_data["state"] = "ap_move"
+        return
+    context.user_data.pop("state", None)
+    old_ch = await db.ap_get_channel(old) or {}
+    total, posted = await db.ap_counts(old)
+    await update.effective_message.reply_text(
+        f"🚚 <b>CONFIRM MOVE</b>\n\n📺 <b>{html.escape(old_ch.get('title', str(old)))}</b>  ➜  "
+        f"<b>{html.escape(chat.title or str(chat.id))}</b>\n📚 {total} POSTS · ✅ {posted} · ⏳ {total - posted}\n\n"
+        "NOTHING IS POSTED AGAIN. THE OLD CHANNEL IS REMOVED FROM THE AUTOPOSTER AFTER THE MOVE.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=M([[U("✅ Move Now", f"adm:apmoveyes:{old}:{chat.id}"), U("❌ Cancel", f"adm:apc:{old}")]]))
+
+
+@action("apmoveyes")
+async def a_apmoveyes(update, context, args):
+    old, new = int(args[0]), int(args[1])
+    context.user_data.pop("mv_from", None)
+    try:
+        title = (await context.bot.get_chat(new)).title or str(new)
+    except TelegramError:
+        title = str(new)
+    old_ch = await db.ap_get_channel(old) or {}
+    st, why = await db.ap_move_channel(old, new, title)
+    if why:
+        msg = {"missing": "THE OLD CHANNEL IS ALREADY GONE.", "same": "SAME CHANNEL.",
+               "busy": "THAT CHANNEL ALREADY HAS POSTS / A SHARE GROUP."}.get(why, why)
+        await show(update, f"⚠️ <b>MOVE FAILED</b>\n\n{msg}", K.back("ap"))
+        return
+    note = ""
+    tok = db.chan_bot(old_ch).get("token")
+    if tok:                                            # own bot: stop it for the old id, start it for the new one
+        try:
+            await CB.runtime.stop(old)
+            await CB.runtime.start(new, tok)
+        except Exception as e:
+            CB.runtime.errors[new] = str(e)[:200]
+            note = f"⚠️ OWN BOT NOT STARTED: <code>{html.escape(str(e)[:150])}</code>\n"
+    await show_channel(update, new,
+                       f"✅ <b>MOVED</b> · {st['posts']} POSTS · {st['links']} LINKS · {st['users']} BOT USERS\n{note}\n")
 
 
 # ===================================================================== create post

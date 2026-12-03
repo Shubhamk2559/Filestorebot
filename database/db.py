@@ -754,6 +754,56 @@ async def ap_remove_channel(cid: int):
     await bot_stats_col.delete_many({"key": str(cid)})
 
 
+async def ap_move_channel(old: int, new: int, new_title: str):
+    """Shift a whole Autoposter channel (e.g. suspended / banned) to another channel: every post (posted / pending,
+    Solo / Duo / Vault Pack), the queue + cursor, timings (and today's already-run slots), caption, button, thumbnail,
+    ads / limit, mode, ON/OFF, force-sub list, share group, own bot (token + zone + postback secret), batches,
+    bot users and stats all follow. Nothing is posted again and no link changes. Telegram is NOT contacted
+    (the old channel may be gone). Safe to run again if it was interrupted (the old channel is deleted last).
+    Returns (stats dict, why): why is None on success, else 'missing' / 'same' / 'busy'."""
+    if old == new:
+        return None, "same"
+    ch = await ap_channels_col.find_one({"_id": old})
+    if not ch:
+        return None, "missing"
+    tgt = await ap_channels_col.find_one({"_id": new})
+    if tgt and tgt.get("moved_from") != old:
+        if tgt.get("group") or await ap_posts_col.count_documents({"chan": new}, limit=1):
+            return None, "busy"                          # an existing channel with its own posts / group is never overwritten
+    doc = {k: v for k, v in ch.items() if k != "_id"}
+    doc.update(title=new_title, moved_from=old, moved_at=time.time())
+    await ap_channels_col.replace_one({"_id": new}, {"_id": new, **doc}, upsert=True)
+    gid = ch.get("group")
+    if gid:                                              # the new channel takes the old one's place in the share group
+        await ap_groups_col.update_one({"_id": gid}, {"$addToSet": {"members": new}})
+        await ap_groups_col.update_one({"_id": gid}, {"$pull": {"members": old}})
+    st = {}
+    r = await ap_posts_col.update_many({"chan": old}, {"$set": {"chan": new}})
+    st["posts"] = r.modified_count
+    await ap_posts_col.update_many({"last_sent_chan": old}, {"$set": {"last_sent_chan": new}})
+    r = await links_col.update_many({"chan": old}, {"$set": {"chan": new}})
+    st["links"] = r.modified_count
+    r = await ap_batches_col.update_many({"chan": old}, {"$set": {"chan": new}})
+    st["batches"] = r.modified_count
+    n = 0
+    async for u in bot_users_col.find({"chan": old}):    # _id = "<chan>:<uid>"
+        await bot_users_col.update_one({"_id": f"{new}:{u['uid']}"},
+                                       {"$setOnInsert": {"chan": new, "uid": u["uid"], "joined": u.get("joined", time.time())}},
+                                       upsert=True)
+        await bot_users_col.delete_one({"_id": u["_id"]})
+        n += 1
+    st["users"] = n
+    async for d in bot_stats_col.find({"key": str(old)}):   # _id = "<key>:<day>"
+        nums = {k: v for k, v in d.items() if k not in ("_id", "key", "day") and isinstance(v, (int, float))}
+        upd = {"$setOnInsert": {"key": str(new), "day": d["day"]}}
+        if nums:
+            upd["$inc"] = nums
+        await bot_stats_col.update_one({"_id": f"{new}:{d['day']}"}, upd, upsert=True)
+        await bot_stats_col.delete_one({"_id": d["_id"]})
+    await ap_channels_col.delete_one({"_id": old})       # LAST: until here a re-run finishes the job
+    return st, None
+
+
 async def ap_claim_slot(cid: int, key: str) -> bool:
     """Atomically mark '<date> <HH:MM>' as run for this channel. True only for the caller that got it."""
     r = await ap_channels_col.update_one(
