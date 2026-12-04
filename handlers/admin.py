@@ -594,15 +594,16 @@ async def a_resetyes(update, context, args):
     await show(update, "✅ SETTINGS RESET.", K.back("settings"))
 
 
-# ===================================================================== ads: HUB + ONE PAGE PER NETWORK (Monetag / TADS / Adsun) + rotation & limits
+# ===================================================================== ads: HUB + ONE PAGE PER NETWORK (Monetag / TADS / Adsun / Adexium) + rotation & limits
 # MAIN bot; channel bots: Autoposter -> channel -> 🤖 Bot
 
-NET_UI = {"monetag": ("🟦", "Monetag"), "tads": ("🎯", "TADS"), "adsun": ("☀️", "Adsun")}
-NET_PAGE = {"monetag": "netmt", "tads": "nettads", "adsun": "netadsun"}
+NET_UI = {"monetag": ("🟦", "Monetag"), "tads": ("🎯", "TADS"), "adsun": ("☀️", "Adsun"), "adexium": ("🟣", "Adexium")}
+NET_PAGE = {"monetag": "netmt", "tads": "nettads", "adsun": "netadsun", "adexium": "netadex"}
+NET_W = {"monetag": "wm", "tads": "wt", "adsun": "wa", "adexium": "wx"}      # weight button of each network
 
 
 def _net_id(net: str) -> str:
-    return {"monetag": ads.zone(), "tads": ads.tads_widget(), "adsun": ads.adsun_block()}[net]
+    return {"monetag": ads.zone(), "tads": ads.tads_widget(), "adsun": ads.adsun_block(), "adexium": ads.adexium_wid()}[net]
 
 
 def _net_on(net: str) -> bool:
@@ -611,14 +612,15 @@ def _net_on(net: str) -> bool:
 
 def _net_line(net: str) -> str:
     ico, name = NET_UI[net]
-    label = {"monetag": "ZONE", "tads": "WIDGET", "adsun": "BLOCK"}[net]
+    label = {"monetag": "ZONE", "tads": "WIDGET", "adsun": "BLOCK", "adexium": "WID"}[net]
     return f"{ico} {name.upper()} ▸ <b>{onoff(_net_on(net))}</b> · {label} <code>{esc(_net_id(net)) or 'NOT SET'}</code>"
 
 
 async def _any_chan_net() -> int:
     return await db.ap_channels_col.count_documents({"$or": [{"bot.zone": {"$exists": True, "$ne": ""}},
                                                              {"bot.tads": {"$exists": True, "$ne": ""}},
-                                                             {"bot.adsun": {"$exists": True, "$ne": ""}}]})
+                                                             {"bot.adsun": {"$exists": True, "$ne": ""}},
+                                                             {"bot.adexium": {"$exists": True, "$ne": ""}}]})
 
 
 @action("ads")
@@ -631,8 +633,8 @@ async def a_ads(update, context, args):
         await a_netmt(update, context, [legacy[a]])
         return
     if a == "t":
-        if not S.get("ads_enabled") and not (ads.zone() or ads.tads_widget() or ads.adsun_block()) and not await _any_chan_net():
-            msg = "⚠️ SET A MONETAG ZONE ID, A TADS WIDGET ID OR AN ADSUN BLOCK ID FIRST (MAIN OR A CHANNEL BOT'S)."
+        if not S.get("ads_enabled") and not (ads.zone() or ads.tads_widget() or ads.adsun_block() or ads.adexium_wid()) and not await _any_chan_net():
+            msg = "⚠️ SET A MONETAG ZONE ID, A TADS WIDGET ID, AN ADSUN BLOCK ID OR AN ADEXIUM WID FIRST (MAIN OR A CHANNEL BOT'S)."
         else:
             await S.set("ads_enabled", not S.get("ads_enabled"))
     elif a == "nf":
@@ -649,8 +651,8 @@ async def a_ads(update, context, args):
     warns = []
     if not ads.mini_app_ready():
         warns.append("BASE_URL MUST BE A PUBLIC HTTPS URL.")
-    if not (ads.zone() or ads.tads_widget() or ads.adsun_block()):
-        warns.append("NO AD NETWORK IS SET (MONETAG ZONE ID / TADS WIDGET ID / ADSUN BLOCK ID).")
+    if not (ads.zone() or ads.tads_widget() or ads.adsun_block() or ads.adexium_wid()):
+        warns.append("NO AD NETWORK IS SET (MONETAG ZONE ID / TADS WIDGET ID / ADSUN BLOCK ID / ADEXIUM WID).")
     if S.get("ads_nofill_free"):
         warns.append("FREE FILES ON NO-FILL ARE ON (USERS CAN SKIP ADS WHEN NO AD LOADS). TURN OFF FOR STRICT MODE.")
 
@@ -666,7 +668,7 @@ async def a_ads(update, context, args):
                + "".join(f"\n⚠️ {w}" for w in warns),
                kb([[ub("🔕 Turn OFF" if on else "🔔 Turn ON", "adm:ads:t")]]
                   + grid([("🟦 Monetag", "adm:netmt"), ("🎯 TADS", "adm:nettads"), ("☀️ Adsun", "adm:netadsun"),
-                          ("🔀 Rotation & Limits", "adm:adsnet"),
+                          ("🟣 Adexium", "adm:netadex"), ("🔀 Rotation & Limits", "adm:adsnet"),
                           (f"🎁 No-fill free: {st('ads_nofill_free')}", "adm:ads:nf"), (f"🛡 AdBlock: {st('ads_block_adblock')}", "adm:ads:ab"),
                           (f"🧪 Test: {st('ads_admin_test')}", "adm:ads:tst"), ("🤖 Channel Bots", "adm:apbots"),
                           ("📈 Ad Stats", "adm:ads:stat")]),
@@ -678,9 +680,9 @@ def _money(x) -> str:
 
 
 def _tot_line(net: str, label: str, t: dict) -> str:
-    """'TODAY ▸ ADS 12 · CLICKS 1 · EARNED $0.03'. TADS / Adsun: EARNED n/a when they sent no price; Adsun has no clicks."""
+    """'TODAY ▸ ADS 12 · CLICKS 1 · EARNED $0.03'. TADS / Adsun / Adexium: EARNED n/a when they sent no price; Adsun / Adexium have no clicks."""
     earned = _money(t["rev"]) if t["rev"] or net == "monetag" else "n/a"
-    clicks = "" if net == "adsun" else f" · CLICKS <b>{t['clk']}</b>"
+    clicks = "" if net in ("adsun", "adexium") else f" · CLICKS <b>{t['clk']}</b>"
     return f"{label} ▸ ADS <b>{t['imp']}</b>{clicks} · EARNED <b>{earned}</b>"
 
 
@@ -722,6 +724,14 @@ async def show_net(update, net: str, msg: str = ""):
         elif _net_on(net) and not S.get("tads_last_webhook"):
             warns.append("NO TADS WEBHOOK YET. PASTE THE WEBHOOK URL IN THE TADS DASHBOARD (🛰 WEBHOOK URL). WITHOUT IT NO TADS AD CAN BE CONFIRMED.")
         btns = [("✏️ Widget ID", "adm:nettads:wid"), ("🛰 Webhook URL", "adm:nettads:url"), ("🔑 New Secret", "adm:nettads:newsec")]
+    elif net == "adexium":
+        info = (f"WID ▸ <code>{esc(ads.adexium_wid()) or 'NOT SET'}</code> (PLACEMENT ID OF A TELEGRAM MINI APP PLACEMENT)\n"
+                f"SDK ▸ <code>{ads.ADEXIUM_JS}</code>\n"
+                f"LAST WATCHED AD ▸ <b>{ago(S.get('adexium_last_event'))}</b>")
+        if not ads.adexium_wid():
+            warns.append("ADEXIUM WID IS NOT SET: ADEXIUM IS NOT USED.")
+        warns.append("ADEXIUM HAS NO SERVER CALLBACK: A WATCHED AD IS CONFIRMED BY THE MINI APP (TIMED ON THE SERVER). EARNINGS ▸ ADEXIUM DASHBOARD.")
+        btns = [("✏️ WID", "adm:netadex:wid"), ("ℹ️ Setup", "adm:netadex:url")]
     else:
         info = (f"BLOCK ID ▸ <code>{esc(ads.adsun_block()) or 'NOT SET'}</code> (REWARD BLOCK OF A TELEGRAM MINI APP PLATFORM)\n"
                 f"SDK ▸ <code>{ads.ADSUN_JS}</code>\n"
@@ -732,7 +742,7 @@ async def show_net(update, net: str, msg: str = ""):
             warns.append("NO ADSUN REWARD CALL YET. PASTE THE REWARD URL IN THE ADSUN PANEL (☀️ REWARD URL). WITHOUT IT NO ADSUN AD CAN BE CONFIRMED.")
         btns = [("✏️ Block ID", "adm:netadsun:blk"), ("☀️ Reward URL", "adm:netadsun:url"), ("🔑 New Secret", "adm:netadsun:newsec")]
     if owner:
-        btns.append(("⚖️ Weight", f"adm:adsnet:w{net[0]}"))
+        btns.append(("⚖️ Weight", f"adm:adsnet:{NET_W[net]}"))
     await show(update,
                note(msg) + head(ico, name,
                                 f"{name.upper()} ▸ <b>{onoff(_net_on(net))}</b> (ALSO NEEDS ITS ID BELOW)\n" + info + "\n"
@@ -777,6 +787,20 @@ async def show_adsun_reward(update, msg: str = ""):
                kb(grid([("🔑 New Secret", "adm:netadsun:newsec")]), ub("🔙 Back", "adm:netadsun")))
 
 
+async def show_adexium_setup(update, msg: str = ""):
+    await show(update,
+               note(msg) + head("🟣", "Adexium Setup",
+                                "1. ADEXIUM PUBLISHER CABINET → <b>NEW PLACEMENT</b> → <b>TELEGRAM MINI APP</b>.\n"
+                                f"2. MINI APP LINK ▸ <code>{esc(config.MINIAPP_LINK or 'YOUR t.me MINI APP LINK (BOTFATHER /newapp)')}</code>\n"
+                                "3. BOT ID ▸ THE NUMBER BEFORE <code>:</code> IN THE BOT TOKEN (NUMBER ONLY, NEVER THE TOKEN).\n"
+                                "4. COPY THE <b>PLACEMENT ID (WID)</b> → ✏️ WID.\n\n"
+                                "NO CALLBACK URL IS NEEDED. REGISTER THE MINI APP IN BOTFATHER (/newapp, WEB APP URL = "
+                                f"<code>{esc(config.BASE_URL or 'BASE_URL NOT SET')}/ad</code>) AND USE ITS t.me LINK HERE "
+                                "(ALSO SET IT AS <code>MINIAPP_LINK</code> IN .env). "
+                                "A CHANNEL BOT CAN HAVE ITS OWN WID (AUTOPOSTER ▸ CHANNEL ▸ 🤖 BOT)."),
+               kb([], ub("🔙 Back", "adm:netadex")))
+
+
 async def show_ads_stats(update):
     st = await ads.get_stats()
     lines = []
@@ -794,6 +818,7 @@ async def show_ads_stats(update):
                     f"🛰 LAST MONETAG POSTBACK (MAIN) ▸ <b>{ago(S.get('ads_last_postback'))}</b>\n"
                     f"🛰 LAST TADS WEBHOOK ▸ <b>{ago(S.get('tads_last_webhook'))}</b>\n"
                     f"☀️ LAST ADSUN REWARD CALL ▸ <b>{ago(S.get('adsun_last_reward'))}</b>\n"
+                    f"🟣 LAST ADEXIUM WATCHED AD ▸ <b>{ago(S.get('adexium_last_event'))}</b>\n"
                     f"🔁 NO-FILL TRIES ▸ <b>{S.get('ads_tries')}</b> (MAX {ads.FALLBACK_DAILY} / USER / DAY)"),
                kb(grid([("🔄 Refresh", "adm:ads:stat")]), ub("🔙 Back", "adm:ads")))
 
@@ -877,6 +902,26 @@ async def a_netadsun(update, context, args):
     await show_net(update, "adsun")
 
 
+# ---- Adexium page ---------------------------------------------------------
+@action("netadex")
+@owner_only
+async def a_netadex(update, context, args):
+    a = args[0] if args else ""
+    if a == "t":
+        await S.set("adexium_enabled", S.get("adexium_enabled") is False)
+    elif a == "url":
+        await show_adexium_setup(update)
+        return
+    elif a == "wid":
+        await ask(update, context, "ads_adexium_wid",
+                  head("✏️", "Adexium WID", f"NOW ▸ <code>{esc(ads.adexium_wid()) or 'NOT SET'}</code>\n\n"
+                                            "SEND THE <b>PLACEMENT ID (WID)</b> OF YOUR TELEGRAM MINI APP PLACEMENT "
+                                            "(ADEXIUM PUBLISHER CABINET → YOUR PLACEMENT).\n"
+                                            "SEND <code>-</code> TO REMOVE IT (ADEXIUM IS NOT USED THEN)."))
+        return
+    await show_net(update, "adexium")
+
+
 @state("ads_zone")
 async def st_ads_zone(update, context):
     z = (update.effective_message.text or "").strip()
@@ -925,6 +970,17 @@ async def st_ads_adsun_block(update, context):
                else "✅ ADSUN BLOCK ID REMOVED. ADSUN IS NOT USED.", "netadsun")
 
 
+@state("ads_adexium_wid")
+async def st_ads_adexium_wid(update, context):
+    w = (update.effective_message.text or "").strip()
+    if w != "-" and not ads._wid_ok(w):
+        await warn(update, "SEND THE WID (LETTERS / DIGITS / DASH ONLY) OR <code>-</code>.")
+        return
+    await S.set("adexium_widget", "" if w == "-" else w)
+    await done(update, context, "✅ ADEXIUM WID SAVED. NOTHING ELSE TO PASTE: ADEXIUM NEEDS NO CALLBACK URL." if w != "-"
+               else "✅ ADEXIUM WID REMOVED. ADEXIUM IS NOT USED.", "netadex")
+
+
 # ---- Rotation & limits ----------------------------------------------------
 
 def _off(n: int, unit: str = "") -> str:
@@ -941,18 +997,19 @@ async def show_adsnet(update, msg: str = ""):
         rows.append(f"{_net_line(n)} · WEIGHT <b>{wd[n]}</b> (<b>{pct}</b>)")
     await show(update,
                note(msg) + head("🔀", "Rotation & Limits",
-                                "EVERY AD COMES FROM THE NEXT NETWORK IN THE CYCLE MONETAG → TADS → ADSUN (ALSO INSIDE A MULTI-AD LINK). "
+                                "EVERY AD COMES FROM THE NEXT NETWORK IN THE CYCLE MONETAG → TADS → ADSUN → ADEXIUM (ALSO INSIDE A MULTI-AD LINK). "
                                 "A NETWORK THAT IS OFF OR HAS NO ID IS SKIPPED. THE WEIGHT ONLY DECIDES THE FIRST AD OF A USER'S DAY. "
                                 "NO FILL = AUTOMATIC SWITCH TO THE NEXT NETWORK THAT WAS NOT TRIED YET.\n\n"
                                 + "\n".join(rows) + "\n\n"
                                 f"AD CAP / USER / DAY ▸ <b>{_off(ads.daily_cap())}</b> (ALL NETWORKS)\n"
                                 f"MIN GAP BETWEEN ADS ▸ <b>{_off(ads.min_gap(), ' MIN')}</b>"),
                kb(grid([("⚖️ Monetag", "adm:adsnet:wm"), ("⚖️ TADS", "adm:adsnet:wt"), ("⚖️ Adsun", "adm:adsnet:wa"),
-                        ("📺 Ad Cap / Day", "adm:adsnet:cap"), ("⏱ Min Gap", "adm:adsnet:gap")]),
+                        ("⚖️ Adexium", "adm:adsnet:wx"), ("📺 Ad Cap / Day", "adm:adsnet:cap"), ("⏱ Min Gap", "adm:adsnet:gap")]),
                   ub("🔙 Back", "adm:ads")))
 
 
-WEIGHT_KEY = {"wm": ("monetag", "ads_w_monetag"), "wt": ("tads", "ads_w_tads"), "wa": ("adsun", "ads_w_adsun")}
+WEIGHT_KEY = {"wm": ("monetag", "ads_w_monetag"), "wt": ("tads", "ads_w_tads"), "wa": ("adsun", "ads_w_adsun"),
+              "wx": ("adexium", "ads_w_adexium")}
 
 
 @action("adsnet")
@@ -973,8 +1030,8 @@ async def a_adsnet(update, context, args):
         context.user_data["ads_wnet"] = net
         await ask(update, context, "ads_wt",
                   head("⚖️", f"{NET_UI[net][1]} Weight", f"NOW ▸ <b>{ads.weights()[net]}</b>\n\n"
-                                                          "SEND A NUMBER FROM 0 TO 100. WEIGHTS ARE RELATIVE: 50 / 50 / 50 = A THIRD EACH, "
-                                                          "100 / 0 / 0 = ALWAYS THIS NETWORK FIRST. IT ONLY DECIDES THE FIRST AD OF A USER'S DAY; "
+                                                          "SEND A NUMBER FROM 0 TO 100. WEIGHTS ARE RELATIVE: 50 / 50 / 50 / 50 = A QUARTER EACH, "
+                                                          "100 / 0 / 0 / 0 = ALWAYS THIS NETWORK FIRST. IT ONLY DECIDES THE FIRST AD OF A USER'S DAY; "
                                                           "AFTER THAT THE NETWORKS ROTATE. 0 = NEVER FIRST."))
         return
     elif a == "cap":
@@ -1001,7 +1058,7 @@ async def st_ads_wt(update, context):
     if not t.isdigit() or not 0 <= int(t) <= 100:
         await warn(update, "SEND A NUMBER FROM 0 TO 100.")
         return
-    await S.set({"monetag": "ads_w_monetag", "tads": "ads_w_tads", "adsun": "ads_w_adsun"}[net], int(t))
+    await S.set({"monetag": "ads_w_monetag", "tads": "ads_w_tads", "adsun": "ads_w_adsun", "adexium": "ads_w_adexium"}[net], int(t))
     await done(update, context, f"✅ {NET_UI[net][1].upper()} WEIGHT SAVED ▸ <b>{int(t)}</b>", "adsnet")
 
 

@@ -7,14 +7,15 @@ Earnings screens of the admin panel (owner only).
       📅 Daily        last 14 days        🗓 Monthly   last 12 months
       🏆 Top Links    most opened links   📊 Traffic   views, ads, clicks, users ...
       🤖 By Bot       the main bot and every Autoposter channel's own bot, each with its own earnings
-      🌐 By Network   Monetag vs TADS vs Adsun: impressions, clicks, revenue, CPM
+      🌐 By Network   Monetag vs TADS vs Adsun vs Adexium: impressions, clicks, revenue, CPM
 
 Where the numbers come from
   * earnings, ads shown, clicks   Monetag postback (estimated_price) - counted per day from the moment
                                   this feature is deployed. Monetag's own dashboard has the final payout.
                                   TADS webhook: ads shown + clicks; revenue only if TADS sends a price, else "n/a".
                                   Adsun Reward URL: verified ads watched (a_imp); revenue only if Adsun sends a price, else "n/a".
-  * 🌐 By Network                 the same numbers split per ad network (Monetag / TADS / Adsun) with the CPM of each
+                                  Adexium: no server callback; ads watched (x_imp) are counted when the Mini App reports a finished ad (revenue: see Adexium dashboard).
+  * 🌐 By Network                 the same numbers split per ad network (Monetag / TADS / Adsun / Adexium) with the CPM of each
   * views, ad gates, verified...  counted per day by the bot (collection daily_stats)
   * new users, links, files       computed from the existing data, so their history is complete
 """
@@ -76,7 +77,7 @@ async def _per_period(col, field: str, since: float, fmt: str) -> dict:
         return {}
 
 
-EARN = ("rev", "imp", "clk", "valued", "t_rev", "t_imp", "t_clk", "a_rev", "a_imp", "a_clk")   # earning numbers (t_* = TADS, a_* = Adsun, the others Monetag): counted per UTC day; the rest per IST day
+EARN = ("rev", "imp", "clk", "valued", "t_rev", "t_imp", "t_clk", "a_rev", "a_imp", "a_clk", "x_rev", "x_imp", "x_clk")   # earning numbers (t_* = TADS, a_* = Adsun, x_* = Adexium, the others Monetag): counted per UTC day; the rest per IST day
 
 
 def _today_utc() -> dt.date:
@@ -106,11 +107,11 @@ def _sum(docs: dict, days, field: str):
 
 def _revs(docs: dict, days) -> float:
     """Revenue of ALL networks (TADS / Adsun only count when they really send a price)."""
-    return _sum(docs, days, "rev") + _sum(docs, days, "t_rev") + _sum(docs, days, "a_rev")
+    return _sum(docs, days, "rev") + _sum(docs, days, "t_rev") + _sum(docs, days, "a_rev") + _sum(docs, days, "x_rev")
 
 
 def _imps(docs: dict, days) -> float:
-    return _sum(docs, days, "imp") + _sum(docs, days, "t_imp") + _sum(docs, days, "a_imp")
+    return _sum(docs, days, "imp") + _sum(docs, days, "t_imp") + _sum(docs, days, "a_imp") + _sum(docs, days, "x_imp")
 
 
 def _sum_map(m: dict, days) -> int:
@@ -155,8 +156,8 @@ async def _summary(update):
     d30 = _range(30)
     docs = await _daily_docs(str(d30[-1]))
     all_docs = await _daily_docs()
-    tot_rev = sum((d.get("rev", 0) or 0) + (d.get("t_rev", 0) or 0) + (d.get("a_rev", 0) or 0) for d in all_docs.values())
-    tot_imp = sum((d.get("imp", 0) or 0) + (d.get("t_imp", 0) or 0) + (d.get("a_imp", 0) or 0) for d in all_docs.values())
+    tot_rev = sum((d.get("rev", 0) or 0) + (d.get("t_rev", 0) or 0) + (d.get("a_rev", 0) or 0) + (d.get("x_rev", 0) or 0) for d in all_docs.values())
+    tot_imp = sum((d.get("imp", 0) or 0) + (d.get("t_imp", 0) or 0) + (d.get("a_imp", 0) or 0) + (d.get("x_imp", 0) or 0) for d in all_docs.values())
     rev30, imp30 = _revs(docs, d30), _sum(docs, d30, "imp")      # eCPM = Monetag only (TADS / Adsun send no price)
     views30 = _sum(docs, d30, "views")
     ecpm = _m(_sum(docs, d30, "rev") / imp30 * 1000) if imp30 else "—"
@@ -195,7 +196,7 @@ async def _traffic(update):
     files30 = await _per_period(db.files_col, "date", since, "%Y-%m-%d")
     all_docs = await _daily_docs()
     tot = {k: sum(d.get(k, 0) or 0 for d in all_docs.values())
-           for k in ("imp", "clk", "views", "gates", "verified", "fallback", "blocked", "t_imp", "t_clk", "a_imp")}
+           for k in ("imp", "clk", "views", "gates", "verified", "fallback", "blocked", "t_imp", "t_clk", "a_imp", "x_imp")}
     st = await ads.get_stats()                              # lifetime ad counters (older than daily tracking)
     views_all = 0
     try:
@@ -212,7 +213,7 @@ async def _traffic(update):
 
     rows = [["", "TODAY", "7D", "30D", "ALL"],
             row("VIEWS", lambda c: _sum(docs, c, "views"), max(views_all, tot["views"])),
-            row("ADS", lambda c: _imps(docs, c), tot["imp"] + tot["t_imp"] + tot["a_imp"]),
+            row("ADS", lambda c: _imps(docs, c), tot["imp"] + tot["t_imp"] + tot["a_imp"] + tot["x_imp"]),
             row("CLICKS", lambda c: _sum(docs, c, "clk") + _sum(docs, c, "t_clk"), tot["clk"] + tot["t_clk"]),
             row("GATES", lambda c: _sum(docs, c, "gates"), tot["gates"]),
             row("VERIFIED", lambda c: _sum(docs, c, "verified"), max(st.get("verified", 0), tot["verified"])),
@@ -225,8 +226,8 @@ async def _traffic(update):
 
 
 def _ai(d: dict) -> int:
-    """Ads shown of one bot, all networks (Monetag imp + TADS t_imp + Adsun a_imp)."""
-    return int(d.get("imp", 0) or 0) + int(d.get("t_imp", 0) or 0) + int(d.get("a_imp", 0) or 0)
+    """Ads shown of one bot, all networks (Monetag imp + TADS t_imp + Adsun a_imp + Adexium x_imp)."""
+    return int(d.get("imp", 0) or 0) + int(d.get("t_imp", 0) or 0) + int(d.get("a_imp", 0) or 0) + int(d.get("x_imp", 0) or 0)
 
 
 async def _by_bot(update, context):
@@ -253,13 +254,15 @@ def _net_rows(docs: dict, days) -> list:
     m_imp, m_clk, m_rev = _sum(docs, days, "imp"), _sum(docs, days, "clk"), _sum(docs, days, "rev")
     t_imp, t_clk, t_rev = _sum(docs, days, "t_imp"), _sum(docs, days, "t_clk"), _sum(docs, days, "t_rev")
     a_imp, a_rev = _sum(docs, days, "a_imp"), _sum(docs, days, "a_rev")
+    x_imp, x_rev = _sum(docs, days, "x_imp"), _sum(docs, days, "x_rev")
     return [["MONETAG", _n(m_imp), _n(m_clk), _m(m_rev), _m(m_rev / m_imp * 1000) if m_imp and m_rev else "n/a"],
             ["TADS", _n(t_imp), _n(t_clk), _m(t_rev) if t_rev else "n/a", _m(t_rev / t_imp * 1000) if t_imp and t_rev else "n/a"],
-            ["ADSUN", _n(a_imp), "n/a", _m(a_rev) if a_rev else "n/a", _m(a_rev / a_imp * 1000) if a_imp and a_rev else "n/a"]]
+            ["ADSUN", _n(a_imp), "n/a", _m(a_rev) if a_rev else "n/a", _m(a_rev / a_imp * 1000) if a_imp and a_rev else "n/a"],
+            ["ADEXIUM", _n(x_imp), "n/a", _m(x_rev) if x_rev else "n/a", _m(x_rev / x_imp * 1000) if x_imp and x_rev else "n/a"]]
 
 
 async def _by_network(update):
-    """Monetag vs TADS vs Adsun: ads shown, clicks, revenue and CPM (per 1000 ads). Days = UTC, like the earnings."""
+    """Monetag vs TADS vs Adsun vs Adexium: ads shown, clicks, revenue and CPM (per 1000 ads). Days = UTC, like the earnings."""
     d30 = _range(30)
     docs = await _daily_docs(str(d30[-1]))
     head_row = ["NETWORK", "ADS", "CLICKS", "EARNED", "CPM"]
@@ -268,7 +271,7 @@ async def _by_network(update):
                "🌐 <b>EARNINGS BY NETWORK</b>\n\n<b>TODAY</b>\n" + _table([head_row] + _net_rows(docs, _range(1)), w)
                + "<b>30 DAYS</b>\n" + _table([head_row] + _net_rows(docs, d30), w) +
                "<i>CPM = EARNINGS PER 1000 ADS. TADS: ADS AND CLICKS COME FROM ITS WEBHOOK; ADSUN: ADS COME FROM ITS REWARD URL "
-               "(NO CLICKS). EARNED / CPM SHOW n/a WHEN A NETWORK SENDS NO PRICE (SEE ITS DASHBOARD). UTC DAYS.</i>", _kb("n"))
+               "(NO CLICKS); ADEXIUM: ADS = FINISHED ADS REPORTED BY THE MINI APP (NO CLICKS, NO PRICE). EARNED / CPM SHOW n/a WHEN A NETWORK SENDS NO PRICE (SEE ITS DASHBOARD). UTC DAYS.</i>", _kb("n"))
 
 
 async def _daily(update):
@@ -279,8 +282,8 @@ async def _daily(update):
     rows = [["DATE", "EARNED", "VIEWS", "ADS", "USERS"]]
     for d in days:
         x = docs.get(str(d), {})
-        rows.append([d.strftime("%d %b"), _m((x.get("rev") or 0) + (x.get("t_rev") or 0) + (x.get("a_rev") or 0)), _n(x.get("views")),
-                     _n((x.get("imp") or 0) + (x.get("t_imp") or 0) + (x.get("a_imp") or 0)),
+        rows.append([d.strftime("%d %b"), _m((x.get("rev") or 0) + (x.get("t_rev") or 0) + (x.get("a_rev") or 0) + (x.get("x_rev") or 0)), _n(x.get("views")),
+                     _n((x.get("imp") or 0) + (x.get("t_imp") or 0) + (x.get("a_imp") or 0) + (x.get("x_imp") or 0)),
                      _n(users.get(str(d), 0))])
     await show(update, "📅 <b>LAST 14 DAYS</b>\n\n" + _table(rows, [7, 8, 7, 7, 7]), _kb("d"))
 
@@ -300,15 +303,15 @@ async def _monthly(update):
     users = await _per_period(db.users_col, "joined", since, "%Y-%m")
     agg = {}
     for day, x in docs.items():
-        a = agg.setdefault(day[:7], {"rev": 0, "views": 0, "imp": 0, "t_rev": 0, "t_imp": 0, "a_rev": 0, "a_imp": 0})
+        a = agg.setdefault(day[:7], {"rev": 0, "views": 0, "imp": 0, "t_rev": 0, "t_imp": 0, "a_rev": 0, "a_imp": 0, "x_rev": 0, "x_imp": 0})
         for k in a:
             a[k] += x.get(k, 0) or 0
     rows = [["MONTH", "EARNED", "VIEWS", "ADS", "USERS"]]
     for mo in months:
         a = agg.get(mo, {})
         label = dt.date.fromisoformat(mo + "-01").strftime("%b %y")
-        rows.append([label, _m((a.get("rev") or 0) + (a.get("t_rev") or 0) + (a.get("a_rev") or 0)), _n(a.get("views")),
-                     _n((a.get("imp") or 0) + (a.get("t_imp") or 0) + (a.get("a_imp") or 0)), _n(users.get(mo, 0))])
+        rows.append([label, _m((a.get("rev") or 0) + (a.get("t_rev") or 0) + (a.get("a_rev") or 0) + (a.get("x_rev") or 0)), _n(a.get("views")),
+                     _n((a.get("imp") or 0) + (a.get("t_imp") or 0) + (a.get("a_imp") or 0) + (a.get("x_imp") or 0)), _n(users.get(mo, 0))])
     await show(update, "🗓 <b>LAST 12 MONTHS</b>\n\n" + _table(rows, [7, 8, 7, 7, 7]), _kb("m"))
 
 

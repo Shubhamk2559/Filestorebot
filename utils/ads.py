@@ -1,12 +1,14 @@
 """
-utils/ads.py - Rewarded-ad gate (Monetag + TADS.me + Adsun.io), shown as a Telegram Mini App. ONE ZONE / WIDGET / BLOCK PER BOT.
+utils/ads.py - Rewarded-ad gate (Monetag + TADS.me + Adsun.io + Adexium), shown as a Telegram Mini App. ONE ZONE / WIDGET / BLOCK PER BOT.
 
-Three ad networks (each has its OWN page in Panel -> Monetization -> Ads, its own secret and its own numbers)
+Four ad networks (each has its OWN page in Panel -> Monetization -> Ads, its own secret and its own numbers)
   * monetag  SDK + server postback (GET /monetag/postback)          - verified by the postback
   * tads     fullscreen REWARDED widget + webhook (/tads/webhook)   - verified by the webhook (no zone: widget id)
   * adsun    https://api.adsun.io/sdk.js REWARD block + Reward URL (GET|POST /adsun/reward) - verified by that callback
+  * adexium  https://cdn.tgads.space/assets/js/adexium-widget.min.js, requestRewardedAd() + `adPlaybackCompleted` event
+             (Adexium has NO server callback for a rewarded view: it is confirmed by the Mini App report, timed on OUR server)
   Per-ad rotation: pick_network() gives the first ad of the day by panel weight, every next ad of that user the NEXT network
-  in the fixed cycle Monetag -> TADS -> Adsun -> Monetag (also inside a multi-ad link). Networks that are OFF / have no id are
+  in the fixed cycle Monetag -> TADS -> Adsun -> Adexium -> Monetag (also inside a multi-ad link). Networks that are OFF / have no id are
   skipped; only one network configured = that one. No-fill on one network = automatic switch to the next one that was not
   tried yet inside the same session. All networks no-fill = the old no-fill fallback (FALLBACK_DAILY).
   Per-user daily AD CAP (all networks together) and a minimum gap between two ad gates (Panel -> Monetization -> Ads).
@@ -75,10 +77,11 @@ ATTEMPT_GAP = 1              # minimum seconds between two attempts
 FALLBACK_DAILY = 3           # max no-fill fallbacks per user per day
 NOFILL = {"empty feed", "timeout", "network error", "ad is not ready", "failed to open pop",
           "failed to verify the ad show", "empty zone id",
-          "ads_not_found"}           # TADS onAdsNotFound / "No ads to show" / Adsun onBannerNotFound, onNonStopShow, onTooLongSession, onError
-NETS = ("monetag", "tads", "adsun")     # fixed rotation order
+          "ads_not_found"}           # TADS onAdsNotFound / "No ads to show" / Adsun onBannerNotFound, onNonStopShow, onTooLongSession, onError / Adexium noAdFound
+NETS = ("monetag", "tads", "adsun", "adexium")     # fixed rotation order
 TADS_JS = "https://w.tads.me/widget.js"
 ADSUN_JS = "https://api.adsun.io/sdk.js"
+ADEXIUM_JS = "https://cdn.tgads.space/assets/js/adexium-widget.min.js"
 
 # Domains that every ad blocker / ad-blocking DNS (AdGuard, NextDNS, Blokada, Pi-hole...) blocks.
 PROBES = [
@@ -117,6 +120,12 @@ def _block_ok(b) -> str:
     return b if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", b) else ""
 
 
+def _wid_ok(w) -> str:
+    """An Adexium Placement ID (WID) as the publisher cabinet shows it (UUID-like). '' = not set / invalid."""
+    w = str(w or "").strip()
+    return w if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", w) else ""
+
+
 def zone() -> str:
     """The MAIN bot's Monetag zone id ('' = not set)."""
     return _zone_ok(S.get("ads_zone"))
@@ -130,6 +139,11 @@ def tads_widget() -> str:
 def adsun_block() -> str:
     """The MAIN Adsun REWARD block id ('' = not set)."""
     return _block_ok(S.get("adsun_block"))
+
+
+def adexium_wid() -> str:
+    """The MAIN Adexium Placement ID / WID ('' = not set)."""
+    return _wid_ok(S.get("adexium_widget"))
 
 
 def _int(v, default: int, lo: int = 0, hi: int = 100000) -> int:
@@ -152,7 +166,8 @@ def min_gap() -> int:
 def weights() -> dict:
     """Panel weights of the FIRST ad of the day (relative numbers, default 50 / 50 / 50 = a third each)."""
     return {"monetag": _int(S.get("ads_w_monetag"), 50, hi=100), "tads": _int(S.get("ads_w_tads"), 50, hi=100),
-            "adsun": _int(S.get("ads_w_adsun"), 50, hi=100)}
+            "adsun": _int(S.get("ads_w_adsun"), 50, hi=100),
+            "adexium": _int(S.get("ads_w_adexium"), 50, hi=100)}
 
 
 def sdk_url() -> str:
@@ -161,17 +176,18 @@ def sdk_url() -> str:
 
 async def resolve(chan=None) -> dict:
     """Which zone / widget / block serves the bot of channel `chan` (None = main bot)?
-    -> {"zone", "sdk", "tads" (widget id), "adsun" (block id), "nets" (usable networks, in fixed order), "zk" (whose zone /
+    -> {"zone", "sdk", "tads" (widget id), "adsun" (block id), "adexium" (WID), "nets" (usable networks, in fixed order), "zk" (whose zone /
     postback: "main" or the channel id), "pv" (Monetag server verification required)}.
     A channel bot with its OWN zone / widget / block uses it; without one it uses the main one (and the main postback / webhook).
     "nets" only holds networks that are switched ON in the panel AND have a zone / widget / block id."""
-    z, sdk, zk, pv, w, ab = zone(), sdk_url(), "main", bool(S.get("ads_postback")), tads_widget(), adsun_block()
+    z, sdk, zk, pv, w, ab, ax = zone(), sdk_url(), "main", bool(S.get("ads_postback")), tads_widget(), adsun_block(), adexium_wid()
     if chan is not None:
         b = db.chan_bot(await db.ap_get_channel(chan))
         if _zone_ok(b.get("zone")):
             z, sdk, zk, pv = _zone_ok(b.get("zone")), _sdk_ok(b.get("sdk")) or sdk_url(), chan, b.get("verify", True) is not False
         w = _widget_ok(b.get("tads")) or w
         ab = _block_ok(b.get("adsun")) or ab
+        ax = _wid_ok(b.get("adexium")) or ax
     nets = []
     if z and S.get("monetag_enabled") is not False:
         nets.append("monetag")
@@ -179,7 +195,9 @@ async def resolve(chan=None) -> dict:
         nets.append("tads")
     if ab and S.get("adsun_enabled") is not False:
         nets.append("adsun")
-    return {"zone": z, "sdk": sdk, "tads": w, "adsun": ab, "nets": nets, "zk": zk, "pv": pv}
+    if ax and S.get("adexium_enabled") is not False:
+        nets.append("adexium")
+    return {"zone": z, "sdk": sdk, "tads": w, "adsun": ab, "adexium": ax, "nets": nets, "zk": zk, "pv": pv}
 
 
 def mini_app_ready() -> bool:
@@ -240,12 +258,13 @@ async def get_stats() -> dict:
     return await db.settings_col.find_one({"_id": "ad_stats"}) or {}
 
 
-NET_FIELDS = {"monetag": ("imp", "clk", "rev"), "tads": ("t_imp", "t_clk", "t_rev"), "adsun": ("a_imp", "a_clk", "a_rev")}
+NET_FIELDS = {"monetag": ("imp", "clk", "rev"), "tads": ("t_imp", "t_clk", "t_rev"), "adsun": ("a_imp", "a_clk", "a_rev"),
+              "adexium": ("x_imp", "x_clk", "x_rev")}
 
 
 async def net_totals(net: str) -> dict:
     """Earning numbers of ONE network (UTC days, like the dashboards): {"today", "d30", "all"} -> {"imp", "clk", "rev"}.
-    Monetag = imp / clk / rev, TADS = t_*, Adsun = a_* (all bots together). Never raises."""
+    Monetag = imp / clk / rev, TADS = t_*, Adsun = a_*, Adexium = x_* (all bots together). Never raises."""
     fi, fc, fr = NET_FIELDS[net]
     out = {k: {"imp": 0, "clk": 0, "rev": 0.0} for k in ("today", "d30", "all")}
     try:
@@ -325,7 +344,7 @@ async def count_ad(uid: int, net: str):
 
 
 def other_net(nets, cur: str) -> str:
-    """The network that comes after `cur` in the fixed cycle Monetag -> TADS -> Adsun -> Monetag, skipping networks that are
+    """The network that comes after `cur` in the fixed cycle Monetag -> TADS -> Adsun -> Adexium -> Monetag, skipping networks that are
     not usable. With two networks that is simply "the other one". One network only = that one. `cur` unknown = the first."""
     order = [n for n in NETS if n in (nets or [])] + [n for n in (nets or []) if n not in NETS]
     if not order:
@@ -339,7 +358,7 @@ next_net = other_net      # clearer name for the 3-network cycle
 
 
 async def pick_network(uid: int, bk=None, nets=None) -> str:
-    """Network of the NEXT ad of this user: always the NEXT one in the cycle after his last ad today (Monetag -> TADS -> Adsun);
+    """Network of the NEXT ad of this user: always the NEXT one in the cycle after his last ad today (Monetag -> TADS -> Adsun -> Adexium);
     the first ad of the day is picked at random by the panel weights. Only one network usable = that one. "" = none."""
     if nets is None:
         nets = (await resolve(bk))["nets"]
@@ -374,7 +393,7 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
         who = "THE MAIN BOT" if bk is None else f"THE BOT OF CHANNEL <code>{bk}</code>"
         await notify_owner(bot, f"ads_cfg:{bk}",
                            "⚠️ <b>ADS NOT CONFIGURED</b>\n\n"
-                           f"{f'NO AD NETWORK IS ON FOR {who} (MONETAG ZONE ID / TADS WIDGET ID / ADSUN BLOCK ID)' if not cfg['nets'] else 'BASE_URL IS NOT A PUBLIC HTTPS URL'}.\n"
+                           f"{f'NO AD NETWORK IS ON FOR {who} (MONETAG ZONE ID / TADS WIDGET ID / ADSUN BLOCK ID / ADEXIUM WID)' if not cfg['nets'] else 'BASE_URL IS NOT A PUBLIC HTTPS URL'}.\n"
                            "FILES GO OUT WITHOUT ADS UNTIL YOU FIX IT IN PANEL ▸ MONETIZATION ▸ ADS.", every=300)
         return False
 
@@ -412,7 +431,7 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
         "attempts": 0, "fails": 0, "outcome_n": 0, "attempt_started": 0.0,
         "ad_seen": False, "shown": False, "fallback": False, "blocked": None, "probe_at": 0.0,
         "bk": bk, "zk": cfg["zk"], "zone": cfg["zone"], "sdk": cfg["sdk"], "pv": cfg["pv"],   # which bot / whose zone / how it is verified
-        "net": net, "nets": cfg["nets"], "tads": cfg["tads"], "adsun": cfg["adsun"], "switches": 0, "nf_nets": [],   # which network shows THIS ad
+        "net": net, "nets": cfg["nets"], "tads": cfg["tads"], "adsun": cfg["adsun"], "adexium": cfg["adexium"], "switches": 0, "nf_nets": [],   # which network shows THIS ad
     })
     try:
         msg = await call(
@@ -501,6 +520,8 @@ def _verified(s) -> bool:
         return True
     if not s.get("shown"):
         return False
+    if s.get("net") == "adexium":
+        return True                                                # Adexium has no server callback: `shown` (timed on the server) is the proof
     if s.get("net") in ("tads", "adsun"):
         return bool(s.get("ad_seen"))                              # TADS / Adsun: only their webhook / Reward URL can confirm the ad (never the client)
     need_pb = s["pv"] if "pv" in s else S.get("ads_postback")     # server verification of THIS session's zone
@@ -509,7 +530,8 @@ def _verified(s) -> bool:
 
 def _net_id(s, net: str) -> str:
     """The zone / widget / block id of network `net` in this session ('' = that network is not set for this session)."""
-    return (s.get("tads") if net == "tads" else s.get("adsun") if net == "adsun" else s.get("zone")) or ""
+    return (s.get("tads") if net == "tads" else s.get("adsun") if net == "adsun"
+            else s.get("adexium") if net == "adexium" else s.get("zone")) or ""
 
 
 def _cfg_of(s) -> dict:
@@ -518,7 +540,8 @@ def _cfg_of(s) -> dict:
             "strict": bool(S.get("ads_block_adblock")), "postback": bool(s.get("pv", S.get("ads_postback"))),
             "probes": PROBES,
             "net": s.get("net") or "monetag", "widget": s.get("tads") or "", "tads_js": TADS_JS,   # network of the CURRENT ad
-            "block": s.get("adsun") or "", "adsun_js": ADSUN_JS}
+            "block": s.get("adsun") or "", "adsun_js": ADSUN_JS,
+            "wid": s.get("adexium") or "", "adexium_js": ADEXIUM_JS}
 
 
 async def api_init(request):
@@ -584,6 +607,12 @@ async def api_shown(request):
         return _reply(state="no_attempt")
     if elapsed < MIN_AD_SECONDS:
         return _reply(state="too_fast")
+    if s.get("net") == "adexium":                           # no Adexium callback exists: count the watched ad here (once per attempt)
+        key = chanbots.MAIN if s.get("bk") is None else s["bk"]
+        await db.earn_inc(x_imp=1)
+        await db.bot_stat_inc(key, x_imp=1)
+        if time.time() - (S.get("adexium_last_event") or 0) > 60:
+            await S.set("adexium_last_event", time.time())
     fresh = await db.ads_col.find_one({"_id": s["_id"]})
     return _reply(state="ready" if _verified(fresh) else "verifying")
 
@@ -957,7 +986,7 @@ async def adsun_reward(request):
 
 async def page(request):
     sid = request.query.get("s", "")[:64]
-    s = await db.ads_col.find_one({"_id": sid}, {"zone": 1, "sdk": 1, "pv": 1, "net": 1, "tads": 1, "adsun": 1}) if sid else None
+    s = await db.ads_col.find_one({"_id": sid}, {"zone": 1, "sdk": 1, "pv": 1, "net": 1, "tads": 1, "adsun": 1, "adexium": 1}) if sid else None
     boot = {**_cfg_of(s or {}), "support": SUP.url() or ""}   # zone / SDK of the bot that sent this button (baked in: no init round trip)
     return web.Response(text=PAGE.replace("__BOOT__", json.dumps(boot).replace("</", "<\\/")),
                         content_type="text/html", charset="utf-8", headers={

@@ -101,7 +101,12 @@ DEFAULTS = {
     "adsun_block": "",            # MAIN Adsun REWARD block id (a channel bot can have its own, ap_channels.<id>.bot.adsun)
     "adsun_secret": "",           # secret in the Adsun Reward URL (/adsun/reward?...&secret=...), generated in the panel
     "adsun_last_reward": 0,       # time of the last Reward URL call
-    "ads_w_monetag": 50,          # weight of the FIRST ad of the day (after that the networks rotate Monetag -> TADS -> Adsun)
+    # ---- 4th ad network Adexium (Mini App widget cdn.tgads.space, requestRewardedAd; NO server callback -> confirmed by the Mini App report)
+    "adexium_enabled": True,      # network switch: Adexium (used ONLY when a WID is set: main one or the channel bot's own)
+    "adexium_widget": "",         # MAIN Adexium Placement ID / WID (a channel bot can have its own, ap_channels.<id>.bot.adexium)
+    "adexium_last_event": 0,      # time of the last watched Adexium ad
+    "ads_w_adexium": 50,
+    "ads_w_monetag": 50,          # weight of the FIRST ad of the day (after that the networks rotate Monetag -> TADS -> Adsun -> Adexium)
     "ads_w_tads": 50,
     "ads_w_adsun": 50,            # weights are relative (50/50/50 = a third each); a network without id / switched OFF is skipped
     "ads_daily_cap": 5,           # max ads per user per day, both networks together (0 = off)

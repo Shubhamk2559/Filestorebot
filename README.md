@@ -159,17 +159,17 @@ Offline UI test (no Telegram / MongoDB needed): `python3 tests/test_ui.py`
 
 ---
 
-## Ads (Monetag + TADS + Adsun) + one OWN bot per Autoposter channel
+## Ads (Monetag + TADS + Adsun + Adexium) + one OWN bot per Autoposter channel
 
 Adsgram is **removed completely** (code, panel buttons, settings, stats; old Adsgram data is deleted from MongoDB on start-up).
-Ads come from **three networks: Monetag, TADS.me and Adsun.io** - each one has its **own page** with its own id, callback URL, secret, weight and numbers.
+Ads come from **four networks: Monetag, TADS.me, Adsun.io and Adexium** - each one has its **own page** with its own id, callback URL (where the network has one), secret, weight and numbers.
 
 Panel -> Monetization -> **📺 Ads** (hub, main bot):
 
 | Button | What it does |
 |---|---|
 | 🔔 Turn ON / OFF | the whole ad gate |
-| 🟦 Monetag · 🎯 TADS · ☀️ Adsun | one page per network (below) |
+| 🟦 Monetag · 🎯 TADS · ☀️ Adsun · 🟣 Adexium | one page per network (below) |
 | 🔀 Rotation & Limits | weights, daily cap, min gap (owner only) |
 | 🎁 No-fill free · 🛡 AdBlock · 🧪 Test | OFF = no ad, no files · block ad-blocker users · show the gate to admins |
 | 🤖 Channel Bots · 📈 Ad Stats | per-channel bots · numbers of all networks |
@@ -181,6 +181,8 @@ Panel -> Monetization -> **📺 Ads** (hub, main bot):
 | 🟦 **Monetag** | ✏️ Zone ID · 🔗 SDK URL · 🛰 Verify · 📡 Postback URL · 🔑 New Secret · ⚖️ Weight | `GET /monetag/postback?secret=...` |
 | 🎯 **TADS** (owner) | ✏️ Widget ID · 🛰 Webhook URL · 🔑 New Secret · ⚖️ Weight | `GET\|POST /tads/webhook?secret=...` |
 | ☀️ **Adsun** (owner) | ✏️ Block ID · ☀️ Reward URL · 🔑 New Secret · ⚖️ Weight | `GET\|POST /adsun/reward?userid=[userId]&block=[blockId]&ts=[timestamp]&secret=...` |
+
+| 🟣 **Adexium** (owner) | ✏️ WID · ℹ️ Setup · ⚖️ Weight | the Mini App report (`adPlaybackCompleted`), timed on the server - Adexium has **no** server callback |
 
 Every page has an ON / OFF switch for that network, its last callback time and its own numbers (today / 30 days / all time).
 
@@ -195,24 +197,40 @@ The Mini App loads `https://api.adsun.io/sdk.js`, runs `Adsun.init({blockId}).sh
 onTooLongSession / onError` as no-fill (automatic switch to the next network) and `onSkip` as "user closed the ad". The SDK promise alone never
 unlocks files; only the server-to-server Reward URL does.
 
+### Adexium setup (4th network)
+1. Sign up at <https://publisher.adexium.io/auth/register/> -> **New placement** -> **Telegram Mini App**. Docs: <https://docs.adexium.io/publisher/integration>.
+2. *Mini App link* = the public `t.me` link of your Mini App (BotFather `/newapp`, Web App URL = `BASE_URL/ad`; the same link as `MINIAPP_LINK` in `.env`).
+   *Bot ID* = the number before `:` in the bot token (number only, never the token). Adexium reviews the link; it cannot be changed afterwards.
+3. Copy the **Placement ID (WID)** -> Panel -> Ads -> 🟣 Adexium -> **✏️ WID**. There is **no URL to paste anywhere**: Adexium joins the rotation at once.
+4. A channel bot can have its own WID (Autoposter -> channel -> 🤖 Own Bot -> 🟣 Adexium WID). Its Mini App link / bot id must belong to that bot.
+
+The Mini App loads `https://cdn.tgads.space/assets/js/adexium-widget.min.js`, creates `new AdexiumWidget({wid, adFormat: "interstitial"})`, calls
+`requestRewardedAd("interstitial")`, shows the ad with `displayAd` and treats `adPlaybackCompleted` as "watched". `noAdFound` / `requestAdError`
+are no-fill (automatic switch to the next network); `adClosed` before the countdown ended = "user closed the ad".
+
+**Important:** Adexium has no postback / webhook for a rewarded view (only a click check, `bid.tgads.live/task/check/{wid}/{adId}`). So an Adexium ad is
+confirmed by the Mini App report, and the SERVER checks the time (an ad that "finished" in under 4 s is rejected; initData is HMAC-verified; one
+session = one user = one claim). That is weaker than the callback of Monetag / TADS / Adsun. Impressions (`x_imp`) are counted when the report arrives;
+revenue is not sent by Adexium (`n/a`, see the Adexium dashboard).
+
 ### Rotation, cap, gap
 Panel -> Ads -> **🔀 Rotation & Limits** (owner only):
 
 | Button | What it does |
 |---|---|
-| ⚖️ Monetag / ⚖️ TADS / ⚖️ Adsun | relative weight (0-100) for the FIRST ad of a user's day (default 50/50/50 = a third each) |
+| ⚖️ Monetag / ⚖️ TADS / ⚖️ Adsun / ⚖️ Adexium | relative weight (0-100) for the FIRST ad of a user's day (default 50 each = equal share) |
 | 📺 Ad Cap / Day | max verified ads per user per day, all networks together (default 5, 0 = off) |
 | ⏱ Min Gap | minutes between two ad gates of one user (default 10, 0 = off) |
 
-* Every ad of a user comes from the **next network in the cycle Monetag -> TADS -> Adsun -> Monetag**; in a multi-ad link every ad moves one step.
+* Every ad of a user comes from the **next network in the cycle Monetag -> TADS -> Adsun -> Adexium -> Monetag**; in a multi-ad link every ad moves one step.
   A network that is OFF or has no id is skipped; with one network configured that one is always used (old behaviour).
 * No fill on one network = automatic switch to the next network that was not tried yet inside the same session (no error shown).
   All networks no-fill = the old *No-fill free* logic (FALLBACK_DAILY). `MAX_ATTEMPTS = 4` per session.
-* A channel bot can have its own TADS widget id and its own Adsun block id (Autoposter -> channel -> 🤖 Own Bot -> 🎯 TADS Widget / ☀️ Adsun Block);
+* A channel bot can have its own TADS widget id, Adsun block id and Adexium WID (Autoposter -> channel -> 🤖 Own Bot -> 🎯 TADS Widget / ☀️ Adsun Block / 🟣 Adexium WID);
   none = the main one. The TADS webhook URL and the Adsun Reward URL are the main ones for every bot.
 * TADS / Adsun are confirmed by their callback only (uid == telegram id / userid, session net matches, id matches, open session,
   attempt running, ad lasted >= 4 s, same callback within 30 s counts once). Monetag stays confirmed by its postback.
-* 🌐 By Network (Earnings): ads, clicks, revenue and CPM per network. TADS / Adsun revenue shows `n/a` when they send no price; Adsun has no clicks.
+* 🌐 By Network (Earnings): ads, clicks, revenue and CPM per network. TADS / Adsun / Adexium revenue shows `n/a` when they send no price; Adsun and Adexium have no clicks.
 
 ### Own bot per channel
 Autoposter -> channel -> **🤖 Own Bot** (owner only), or Monetization -> Ads -> 🤖 Channel Bots:
@@ -226,6 +244,7 @@ Autoposter -> channel -> **🤖 Own Bot** (owner only), or Monetization -> Ads -
 | 🛰 Verify | server verification for this bot's zone |
 | 🎯 TADS Widget | this bot's own TADS widget id (`-` = use the main widget) |
 | ☀️ Adsun Block | this bot's own Adsun Reward block id (`-` = use the main block); the Reward URL is the main one, paste it in this block too |
+| 🟣 Adexium WID | this bot's own Adexium Placement ID (`-` = use the main WID); no callback URL needed |
 | 📈 Ad Stats | this bot's earnings, ads, views, users |
 | 🔌 Disconnect | the channel uses the main bot again |
 

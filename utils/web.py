@@ -1,7 +1,7 @@
 """
 utils/web.py - aiohttp server.
 
-  GET /ad, POST /api/ad/*, GET /monetag/postback, GET|POST /tads/webhook, GET|POST /adsun/reward   rewarded-ad Mini App (Monetag + TADS + Adsun, utils/ads.py)
+  GET /ad, POST /api/ad/*, GET /monetag/postback, GET|POST /tads/webhook, GET|POST /adsun/reward   rewarded-ad Mini App (Monetag + TADS + Adsun + Adexium, utils/ads.py)
   GET /premium, POST /api/prem/*, POST /famgateway/webhook   Premium payment page + FamGateway webhook (utils/premium.py)
   GET /<token>[?c=<chan>] permanent share link -> redirects to the current bot (or the channel's own bot) on Telegram
   GET /, /health          health checks (Koyeb / Render / Heroku / VPS)
