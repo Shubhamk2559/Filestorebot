@@ -362,12 +362,13 @@ def settings_of(ch: dict):
             float(ch.get("min_hours") if ch.get("min_hours") is not None else DEFAULT_MIN_HOURS))
 
 
-async def pick_post(cid: int, ch: dict):
-    """The post that may go out now, or (None, reason). reason: 'empty' | 'wait'."""
+async def pick_post(cid: int, ch: dict, check_hours: bool = True):
+    """The post that may go out now, or (None, reason). reason: 'empty' | 'wait'.
+    check_hours=False: skip the min-hours rule (extra posts of the same time slot)."""
     now = time.time()
     _, min_h = settings_of(ch)
     last = float(ch.get("last_batch_post") or 0)
-    if now - last < min_h * 3600:
+    if check_hours and now - last < min_h * 3600:
         return None, "wait"
     pend = await db.ap_posts_col.find({"chan": cid, "posted": False, "ptype": "batch"}).to_list(None)
     if not pend:
