@@ -521,7 +521,7 @@ async def run_slot(bot, ch: dict, n: int):
             await _run_slot_group(bot, ch, n)
             return
         if ch.get("ptype") == "batch":
-            await _run_slot_batch(bot, ch)
+            await _run_slot_batch(bot, ch, n)
             return
         ch = await ensure_queue(cid, ch)
         if not ch:
@@ -614,29 +614,37 @@ async def _run_slot_group(bot, ch: dict, n: int):
     await db.ap_finalize(cid, sent, False)
 
 
-async def _run_slot_batch(bot, ch: dict):
-    """Vault Pack channel: at most ONE post per time. Posts of the same folder keep the gap (30+ days, random jitter),
-    and any two posts of the channel are at least `min_hours` apart - so nothing ever goes out together."""
+async def _run_slot_batch(bot, ch: dict, n: int = 1):
+    """Vault Pack channel: each time slot posts up to `n` posts (the POSTS number of that time).
+    Posts of the same folder keep the gap (30+ days, random jitter), so the n posts are always from
+    different folders. `min_hours` only protects the START of a slot; posts inside one slot go out
+    one after another with a short delay."""
     cid = ch["_id"]
-    post, why = await BT.pick_post(cid, ch)
-    if not post:
-        if why == "empty":
-            total = (await db.ap_counts(cid))[0]
-            busy = (await BT.counts(cid))[0]
-            if total and not busy:
-                if ch.get("loop", True):
-                    await BT.restart_cycle(cid, ch)
-                else:
-                    await db.ap_set(cid, enabled=False)
-                    await notify_owner(bot, f"ap_done_{cid}",
-                                       f"⏸ <b>{html.escape(ch.get('title', ''))}</b>: ALL POSTS DONE (ONE PASS).\n"
-                                       "CREATE MORE POSTS AND TURN IT ON.", every=60)
-        return
-    err = await send_post(bot, cid, post, mark=False)
-    if err:
-        await notify_owner(bot, f"ap_err_{cid}",
-                           f"⚠️ <b>AUTOPOSTER</b>: CANNOT POST IN <b>{html.escape(ch['title'])}</b>:\n"
-                           f"<code>{html.escape(err)}</code>", every=1800)
+    sent = 0
+    for i in range(max(1, n)):
+        ch = await db.ap_get_channel(cid) or ch
+        post, why = await BT.pick_post(cid, ch, check_hours=(i == 0))
+        if not post:
+            if why == "empty" and sent == 0:
+                total = (await db.ap_counts(cid))[0]
+                busy = (await BT.counts(cid))[0]
+                if total and not busy:
+                    if ch.get("loop", True):
+                        await BT.restart_cycle(cid, ch)
+                    else:
+                        await db.ap_set(cid, enabled=False)
+                        await notify_owner(bot, f"ap_done_{cid}",
+                                           f"⏸ <b>{html.escape(ch.get('title', ''))}</b>: ALL POSTS DONE (ONE PASS).\n"
+                                           "CREATE MORE POSTS AND TURN IT ON.", every=60)
+            break
+        err = await send_post(bot, cid, post, mark=False)
+        if err:
+            await notify_owner(bot, f"ap_err_{cid}",
+                               f"⚠️ <b>AUTOPOSTER</b>: CANNOT POST IN <b>{html.escape(ch['title'])}</b>:\n"
+                               f"<code>{html.escape(err)}</code>", every=1800)
+            break
+        sent += 1
+        await asyncio.sleep(POST_DELAY)
 
 
 async def autopost_loop(bot):
