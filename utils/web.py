@@ -18,6 +18,7 @@ from database import db
 from utils import ads
 from utils import chanbots
 from utils import home
+from utils import player_home
 from utils import premium
 
 log = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ async def start_web_server(port: int, bot=None):
     premium.setup_routes(app)   # /premium (own payment page), /api/prem/*, /famgateway/webhook, /assets/pay/*
     app.router.add_get("/", home.page)                       # landing page (utils/home.py)
     app.router.add_get("/assets/home-image", home.image)
+    app.router.add_get("/api/home/go", player_home.go)        # Player homepage: pasted link -> the bot that must open
     app.router.add_get("/health", health)
     app.router.add_get("/support", open_support)             # permanent link to the Support Bot
     app.router.add_get("/{token:[A-Za-z0-9_-]{6,64}}", open_link)   # keep LAST: fixed routes above win

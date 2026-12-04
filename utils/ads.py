@@ -986,6 +986,9 @@ async def adsun_reward(request):
 
 async def page(request):
     sid = request.query.get("s", "")[:64]
+    if not sid:                                   # no ad session: this is the Player homepage (paste box, features, direct links)
+        from utils import player_home             # lazy: player_home imports utils.home / premium
+        return await player_home.page(request)
     s = await db.ads_col.find_one({"_id": sid}, {"zone": 1, "sdk": 1, "pv": 1, "net": 1, "tads": 1, "adsun": 1, "adexium": 1}) if sid else None
     boot = {**_cfg_of(s or {}), "support": SUP.url() or ""}   # zone / SDK of the bot that sent this button (baked in: no init round trip)
     return web.Response(text=PAGE.replace("__BOOT__", json.dumps(boot).replace("</", "<\\/")),

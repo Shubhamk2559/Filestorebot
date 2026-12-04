@@ -14,6 +14,7 @@ plain t.me link of the channel bot is used.
 """
 import asyncio
 import logging
+import os
 
 import aiohttp
 
@@ -25,6 +26,9 @@ log = logging.getLogger(__name__)
 
 def share_link(bot_username: str, token: str, chan=None) -> str:
     """chan = Autoposter channel id the link is posted in: when that channel has its own (running) bot, the link opens it."""
+    if (os.getenv("AUTOPOST_MINIAPP", "").strip().lower() in ("1", "true", "yes", "on") and config.MINIAPP_LINK
+            and (chan is None or not chanbots.runtime.username(chan))):
+        return f"{config.MINIAPP_LINK}?startapp={token}"   # opens the Player (Mini App) directly; it then opens the bot with this token
     if chan is not None:
         cb = chanbots.runtime.username(chan)
         if cb:
