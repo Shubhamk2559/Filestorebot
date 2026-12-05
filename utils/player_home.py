@@ -93,6 +93,32 @@ async def open_api(request: web.Request) -> web.Response:
     return web.json_response(res, headers=hdr)
 
 
+async def info_api(request: web.Request) -> web.Response:
+    """POST /api/home/info {initData, token} -> what the link holds, for the preview card BEFORE any ad:
+    {ok, files, size (bytes, 0 = unknown), kinds {kind: n}, ad (will this user have to watch an ad?)}."""
+    hdr = {"Cache-Control": "no-store"}
+    try:
+        body = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="bad json")
+    user = ads.validate_init_data(str(body.get("initData", "")), config.BOT_TOKEN)
+    if not user:
+        raise web.HTTPUnauthorized(text="bad init data")
+    if ads._limited(user["id"]):
+        raise web.HTTPTooManyRequests(text="slow down")
+    token = str(body.get("token", ""))
+    link = await db.get_link(token) if TOKEN_RE.match(token) else None
+    if not link:
+        return web.json_response({"ok": False}, headers=hdr)
+    info = await db.link_info(link)
+    from utils.helpers import is_admin
+    uid = user["id"]
+    need_ad = False
+    if S.get("ads_enabled") and not link.get("no_ads") and not (is_admin(uid) and not S.get("ads_admin_test")):
+        need_ad = (await db.link_ads(link)) > 0 and not await premium.is_active(uid)
+    return web.json_response({"ok": True, **info, "ad": need_ad}, headers=hdr)
+
+
 async def page(request: web.Request) -> web.Response:
     bot = request.app.get("bot")
     ch = home._channel(bot)
@@ -193,6 +219,14 @@ color:var(--ink);background:#f1f9ff;border:1px solid var(--line)}
 #ovl{display:flex;flex-direction:column;gap:8px;margin-top:14px}
 #ovl .btn{margin:0;font-size:1.08rem;padding:11px 14px}
 #ovl .btn.alt{background:#eaf6fe;color:var(--ink);box-shadow:none;border:1px solid var(--line)}
+.info{margin:12px 0 4px;padding:14px 12px 12px;border-radius:18px;background:linear-gradient(180deg,#f1f9ff,#e3f3fe);border:1px solid var(--line);text-align:center}
+.info .st{display:flex;justify-content:center;gap:10px}
+.info .st>div{flex:1;padding:10px 6px;border-radius:14px;background:#fff;border:1px solid var(--line)}
+.info .st b{display:block;font-weight:800;font-size:1.7rem;line-height:1.05;color:var(--sky-d)}
+.info .st small{display:block;margin-top:2px;color:var(--muted);font-size:.9rem;font-weight:600;letter-spacing:.5px;text-transform:uppercase}
+.info .kd{margin-top:10px;display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
+.info .kd span{padding:3px 11px;border-radius:99px;background:#fff;border:1px solid var(--line);font-size:.95rem;font-weight:700;color:var(--ink)}
+.info .hint{margin-top:10px;color:var(--muted);font-size:.95rem;font-weight:600}
 .spin{width:40px;height:40px;margin:0 auto 14px;border-radius:50%;border:4px solid #d6eefb;border-top-color:var(--sky-d);animation:r .9s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}
 @keyframes up{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
@@ -206,7 +240,7 @@ color:var(--ink);background:#f1f9ff;border:1px solid var(--line)}
   <div class="ringwrap hide" id="rw"><div class="ring"><img id="rimg" alt="" width="170" height="170"></div></div>
   <section class="card">
     <h1 id="ttl">__TITLE__</h1>
-    <p class="sub">Paste your file link below to receive your files on Telegram.</p>
+    <p class="sub">Your file link is pasted below. Check the details and tap the button to get your files.</p>
 
     <div class="div">Your link</div>
     <div class="fld" id="fld">
@@ -214,6 +248,11 @@ color:var(--ink);background:#f1f9ff;border:1px solid var(--line)}
       <button class="pb" id="pb" type="button">Paste</button>
     </div>
     <div class="msg" id="msg"></div>
+    <div class="info hide" id="info">
+      <div class="st"><div><b id="iF">0</b><small>Files</small></div><div id="iSw"><b id="iS">-</b><small>Size</small></div></div>
+      <div class="kd" id="iK"></div>
+      <div class="hint" id="iH"></div>
+    </div>
     <button class="btn" id="go" type="button">Get Files</button>
 
     <div class="div">How it works</div>
@@ -325,16 +364,38 @@ async function flow(token, again){
   show("Link not working","This link is invalid or has been revoked.",null,true);
 }
 
+/* preview card: files / size / types, shown BEFORE the ad. The ad starts only when the user taps the button. */
+var armed = null;
+function fmtSize(b){ if(!b) return "-"; var mb=b/1048576; return mb>=1024 ? (mb/1024).toFixed(2).replace(/\.?0+$/,"")+" GB" : (mb>=10?Math.round(mb):mb.toFixed(1).replace(/\.0$/,""))+" MB"; }
+var KIND = {video:["🎬","video"],photo:["🖼","photo"],document:["📄","file"],audio:["🎵","audio"],animation:["🎞","GIF"],voice:["🎙","voice"],video_note:["⭕","video note"],sticker:["💟","sticker"]};
+function disarm(){ armed=null; $("info").classList.add("hide"); $("go").textContent="Get Files"; }
+async function showInfo(p){
+  var j;
+  try{
+    var r = await fetch("/api/home/info",{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:tg.initData,token:p.t})});
+    if(!r.ok) throw 0; j = await r.json();
+  }catch(e){ setMsg("Network error. Please check your connection and try again."); return false; }
+  if(!j.ok){ setMsg("This link is invalid or has been revoked."); return false; }
+  $("iF").textContent = j.files; $("iS").textContent = fmtSize(j.size); $("iSw").classList.toggle("hide", !j.size);
+  var k=$("iK"); k.innerHTML="";
+  Object.keys(j.kinds||{}).forEach(function(x){ var d=KIND[x]||["📁",x], n=j.kinds[x], s=document.createElement("span"); s.textContent=d[0]+" "+n+" "+d[1]+(n>1&&d[1]!=="GIF"?"s":""); k.appendChild(s); });
+  $("iH").textContent = j.ad ? "Watch one short ad to unlock all files. They arrive in your Telegram chat." : "Tap below to receive all files in your Telegram chat.";
+  $("info").classList.remove("hide");
+  $("go").textContent = j.ad ? "🎬 Watch Ad & Get Files" : "📥 Get Files";
+  armed = p; setMsg("");
+  return true;
+}
+
 async function openFile(p, fromLink){
   if(busy) return; busy = true;
-  $("go").disabled = true; $("go").textContent = "Checking link…";
-  if(tg && tg.initData){                            /* inside Telegram: do everything in the Mini App */
-    overlay(true,"Opening your files","Please wait a moment.",false);
-    olist([]);
-    await flow(p.t);
-    busy=false; $("go").disabled=false; $("go").textContent="Get Files";
-    return;
+  $("go").disabled = true;
+  if(tg && tg.initData){                            /* inside Telegram: preview first, the ad starts on the button */
+    var prev = $("go").textContent; $("go").textContent = "Checking link…";
+    var ok = await showInfo(p);
+    $("go").disabled = false; if(!ok) $("go").textContent = "Get Files";
+    busy = false; return;
   }
+  $("go").textContent = "Checking link…";
   if(fromLink) overlay(true,"Opening your files","Please wait a moment.",false);   /* opened in a normal browser: old behaviour (open the bot) */
   try{
     var r = await fetch("/api/home/go?t="+encodeURIComponent(p.t)+(p.c?"&c="+encodeURIComponent(p.c):""),{cache:"no-store"});
@@ -357,7 +418,15 @@ async function openFile(p, fromLink){
   reset();
 }
 
+async function startArmed(){
+  var p = armed; if(!p || busy) return; busy = true; $("go").disabled = true;
+  overlay(true,"Opening your files","Please wait a moment.",false); olist([]);
+  await flow(p.t);
+  busy=false; $("go").disabled=false;
+}
+
 function submit(){
+  if(armed){ startArmed(); return; }
   var v = $("inp").value, p = parse(v);
   if(!p){ setMsg(v.trim() ? "This does not look like a valid file link. Please paste the full link." : "Please paste your file link first."); return; }
   setMsg(""); openFile(p,false);
@@ -365,7 +434,7 @@ function submit(){
 
 $("go").onclick = submit;
 $("inp").addEventListener("keydown",function(e){ if(e.key==="Enter"){ e.preventDefault(); submit(); } });
-$("inp").addEventListener("input",function(){ setMsg(""); });
+$("inp").addEventListener("input",function(){ setMsg(""); disarm(); });
 $("pb").onclick = function(){
   function put(t){
     if(!t){ $("inp").focus(); return; }
@@ -405,8 +474,8 @@ function slot(id,n){
 }
 slot("ad1",0); slot("ad2",1);
 
-/* Autoposter link opened the Player directly: open the file right away */
-if(sp && /^[A-Za-z0-9_-]{6,64}$/.test(sp)){ openFile({t:sp,c:""},true); }
+/* Autoposter / permanent link opened the Player directly: the link is pasted for the user and the file details show up at once */
+if(sp && /^[A-Za-z0-9_-]{6,64}$/.test(sp)){ $("inp").value=(BOOT.base||"")+"/"+sp; openFile({t:sp,c:""},true); }
 })();
 </script>
 </body>

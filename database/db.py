@@ -335,13 +335,26 @@ def parse_code(text):
     return (m.group(1), int(m.group(2))) if m else None
 
 
-async def add_file(msg_id: int, kind: str, name: str, added_by: int, code=None, cap=None):
-    """cap = the ORIGINAL caption (HTML) without the backup code - that is what users get."""
+async def add_file(msg_id: int, kind: str, name: str, added_by: int, code=None, cap=None, size=0):
+    """cap = the ORIGINAL caption (HTML) without the backup code - that is what users get. size = bytes (0 = unknown)."""
     doc = {"msg_id": msg_id, "kind": kind, "name": name, "by": added_by, "date": time.time()}
+    if size:
+        doc["size"] = int(size)
     if code:
         doc["code"] = code
         doc["cap"] = cap or ""
     await files_col.insert_one(doc)
+
+
+async def link_info(link: dict) -> dict:
+    """What a link holds, for the Mini App preview: {"files": n, "size": bytes (0 = unknown / not all files know their size), "kinds": {kind: n}}."""
+    ids = [i for i in link.get("ids", []) if i]
+    kinds, size, known = {}, 0, 0
+    async for d in files_col.find({"msg_id": {"$in": ids}}, {"kind": 1, "size": 1}):
+        kinds[d.get("kind") or "file"] = kinds.get(d.get("kind") or "file", 0) + 1
+        if d.get("size"):
+            size += int(d["size"]); known += 1
+    return {"files": len(ids), "size": size if ids and known == len(ids) else 0, "kinds": kinds}
 
 
 async def caption_overrides(ids: list) -> dict:
@@ -353,14 +366,14 @@ async def caption_overrides(ids: list) -> dict:
     return out
 
 
-async def restore_file(token: str, idx: int, new_msg_id: int, kind: str, name: str, cap: str, by: int):
+async def restore_file(token: str, idx: int, new_msg_id: int, kind: str, name: str, cap: str, by: int, size: int = 0):
     """Point link <token> slot <idx> at its new message id (file was re-forwarded into a new channel / bot).
     Safe when many files of ONE link arrive at the same time: every file only touches its own array slot."""
     code = make_code(token, idx)
     await files_col.update_one(
         {"code": code},
         {"$set": {"msg_id": new_msg_id, "kind": kind, "name": name, "cap": cap, "by": by,
-                  "date": time.time()}},
+                  "date": time.time(), **({"size": int(size)} if size else {})}},
         upsert=True,
     )
     try:   # create the link if it does not exist (idempotent)

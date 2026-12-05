@@ -91,7 +91,10 @@ def fmt_slots(slots: list) -> str:
 # ------------------------------------------------------------------ source messages -> items
 def item_from_ptb(msg, kind: str, name: str) -> dict:
     """A file the admin sent / forwarded to the bot."""
-    return {"chat": msg.chat_id, "mid": msg.message_id, "kind": kind, "name": name,
+    obj = getattr(msg, kind, None)
+    if kind == "photo" and isinstance(obj, (list, tuple)) and obj:
+        obj = obj[-1]
+    return {"chat": msg.chat_id, "mid": msg.message_id, "kind": kind, "name": name, "size": int(getattr(obj, "file_size", 0) or 0),
             "cap": (msg.caption or ""), "cap_html": (msg.caption_html or ""),
             "gid": str(msg.media_group_id) if getattr(msg, "media_group_id", None) else None}
 
@@ -107,7 +110,7 @@ def item_from_pyro(m):
     obj = getattr(m, kind, None)
     name = None if kind == "photo" else getattr(obj, "file_name", None)
     plain = str(cap) if cap else ""
-    return {"chat": m.chat.id, "mid": m.id, "kind": kind, "name": name or plain[:40] or kind,
+    return {"chat": m.chat.id, "mid": m.id, "kind": kind, "name": name or plain[:40] or kind, "size": int(getattr(obj, "file_size", 0) or 0),
             "cap": plain, "cap_html": (cap.html if cap else ""),
             "gid": str(m.media_group_id) if getattr(m, "media_group_id", None) else None}
 
@@ -216,7 +219,7 @@ async def _store(bot, channel_id: int, it: dict, code: str, by: int) -> int:
     kw = {"caption": caption, "parse_mode": ParseMode.HTML} if caption is not None else {}
     copied = await call(bot.copy_message, channel_id, it["chat"], it["mid"], **kw)
     await db.add_file(copied.message_id, it["kind"], it["name"], by,
-                      code=code if caption is not None else None, cap=it["cap_html"])
+                      code=code if caption is not None else None, cap=it["cap_html"], size=it.get("size", 0))
     await asyncio.sleep(COPY_DELAY)
     return copied.message_id
 
@@ -237,7 +240,7 @@ async def _store_album(bot, channel_id: int, items: list, thumb_token: str, by: 
         code = db.make_code(thumb_token, i)
         await call(bot.edit_message_caption, channel_id, c.message_id,
                    caption=_caption_with_code(it, code), parse_mode=ParseMode.HTML)
-        await db.add_file(c.message_id, it["kind"], it["name"], by, code=code, cap=it["cap_html"])
+        await db.add_file(c.message_id, it["kind"], it["name"], by, code=code, cap=it["cap_html"], size=it.get("size", 0))
     await asyncio.sleep(COPY_DELAY)
     return len(items)
 

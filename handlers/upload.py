@@ -36,6 +36,17 @@ def media_info(msg):
     return None, None
 
 
+def media_size(msg) -> int:
+    """File size in bytes of the media of a message (0 = unknown). A photo has several sizes: the biggest one counts."""
+    for attr in MEDIA:
+        obj = getattr(msg, attr, None)
+        if obj:
+            if attr == "photo":
+                obj = obj[-1] if isinstance(obj, (list, tuple)) and obj else obj
+            return int(getattr(obj, "file_size", 0) or 0)
+    return 0
+
+
 def _original_caption(msg) -> str:
     """The file's own caption (HTML) with any backup code removed."""
     return db.CODE_TAIL_RE.sub("", msg.caption_html or "").strip()
@@ -170,13 +181,13 @@ async def _handle_upload(update, context):
         return
 
     if restoring:
-        await db.restore_file(token, idx, copied.message_id, kind, name, _original_caption(msg), user.id)
+        await db.restore_file(token, idx, copied.message_id, kind, name, _original_caption(msg), user.id, size=media_size(msg))
         await _restore_status(context, msg)
         return
 
     await db.add_file(copied.message_id, kind, name, user.id,
                       code=db.make_code(token, idx) if caption is not None else None,
-                      cap=_original_caption(msg))
+                      cap=_original_caption(msg), size=media_size(msg))
 
     if in_batch:
         context.user_data.setdefault("batch_ids", []).append(copied.message_id)

@@ -318,7 +318,11 @@ async def store_video(bot, channel_id: int, path: str, name: str, code: str, by:
                 os.remove(thumb)
             except OSError:
                 pass
-    await db.add_file(mid, kind, name, by, code=code, cap="")
+    try:
+        fsize = os.path.getsize(path)
+    except OSError:
+        fsize = 0
+    await db.add_file(mid, kind, name, by, code=code, cap="", size=fsize)
     return mid
 
 
@@ -602,7 +606,7 @@ async def store_thumb(bot, channel_id: int, it: dict, code: str, by: int):
     data = bytes(await f.download_as_bytearray())
     m = await call(bot.send_photo, channel_id, data, caption=AP._caption_with_code(it, code),
                    parse_mode=ParseMode.HTML)
-    await db.add_file(m.message_id, "photo", it["name"], by, code=code, cap=it["cap_html"])
+    await db.add_file(m.message_id, "photo", it["name"], by, code=code, cap=it["cap_html"], size=len(data))
 
 
 async def make_posts(bot, b: dict, thumbs: list, by: int, fixed: bool = False) -> int:

@@ -119,6 +119,40 @@ async def main():
     await start.web_access(bot, {"id": UID}, "TOKEN123")
     r = await start.web_access(bot, {"id": UID}, "TOKEN123"); check(r["state"] == "msg", "second open inside 5s -> wait message")
 
-asyncio.run(main())
+async def extra():
+    print("9) link preview: files / size / kinds (before any ad)")
+    db.files_col = Col()
+    await db.files_col.insert_one({"_id": "f1", "msg_id": 1, "kind": "video", "size": 300 * 1048576})
+    await db.files_col.insert_one({"_id": "f2", "msg_id": 2, "kind": "photo", "size": 2 * 1048576})
+    await db.files_col.insert_one({"_id": "f3", "msg_id": 3, "kind": "photo"})                      # old file: size unknown
+    i = await db.link_info({"ids": [1, 2]})
+    check(i == {"files": 2, "size": 302 * 1048576, "kinds": {"video": 1, "photo": 1}}, f"2 files, 302 MB ({i})")
+    i = await db.link_info({"ids": [1, 2, 3]})
+    check(i["files"] == 3 and i["size"] == 0, "one file without size -> size hidden (count still shown)")
+    _ins = db.files_col.insert_one
+    async def ins(d): d["_id"] = "f9"; return await _ins(d)
+    db.files_col.insert_one = ins
+    await db.add_file(9, "video", "v", 1, size=5)
+    check((await db.files_col.find_one({"msg_id": 9})).get("size") == 5, "add_file stores the size")
+
+    print("10) info API needs no ad session and sends nothing")
+    from utils import player_home as PH
+    PH.ads.validate_init_data = lambda d, t=None: {"id": UID}
+    PH.web.json_response = lambda d, headers=None: d
+    async def link_info(l): return {"files": 2, "size": 100, "kinds": {"video": 2}}
+    db.link_info = link_info
+    req = MagicMock(); req.json = AsyncMock(return_value={"initData": "x", "token": "TOKEN123"})
+    bot.send_message.reset_mock()
+    out = await PH.info_api(req)
+    check(out["ok"] and out["files"] == 2 and out["ad"] is True, "ok + files + ad required")
+    check(not bot.send_message.called and not [d for d in db.ads_col.d.values() if d["status"] == "open" and d.get("mini") and d["created"] > 0 and False],
+          "no chat message")
+    open_before = len([d for d in db.ads_col.d.values() if d["status"] == "open"])
+    await PH.info_api(req)
+    check(len([d for d in db.ads_col.d.values() if d["status"] == "open"]) == open_before, "no ad session created by the preview")
+    req.json = AsyncMock(return_value={"initData": "x", "token": "NOPE1234"})
+    out = await PH.info_api(req); check(out == {"ok": False}, "unknown token -> ok False")
+
+asyncio.run(main()); asyncio.run(extra())
 print("\nALL OK" if not fails else f"\nFAILED: {fails}")
 raise SystemExit(1 if fails else 0)

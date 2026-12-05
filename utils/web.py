@@ -92,6 +92,7 @@ async def start_web_server(port: int, bot=None):
     app.router.add_get("/", home.page)                       # landing page (utils/home.py)
     app.router.add_get("/assets/home-image", home.image)
     app.router.add_get("/api/home/go", player_home.go)        # Player homepage: pasted link -> the bot that must open
+    app.router.add_post("/api/home/info", player_home.info_api)   # Mini App: preview of a link (files / size) before the ad
     app.router.add_post("/api/home/open", player_home.open_api)   # Mini App: force-sub / limit / ad session / delivery for a file link
     app.router.add_get("/health", health)
     app.router.add_get("/support", open_support)             # permanent link to the Support Bot
