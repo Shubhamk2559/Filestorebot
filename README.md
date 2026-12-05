@@ -272,3 +272,15 @@ Test: add a `₹1` plan, buy it yourself, check 📈 Sales. If a payment is not 
 Logos: built-in simple marks are used; for the official ones copy `phonepe.png gpay.png paytm.png bhim.png cred.png fampay.png amazonpay.png upi.png`
 into `static/logos/` (also .svg / .webp) - picked up automatically.
 Tests: `python3 tests/test_premium.py`
+
+## 📱 Mini-App-first links
+Set `MINIAPP_LINK` (BotFather `/newapp`, Web App URL = `BASE_URL/ad`, e.g. `https://t.me/your_bot/ad`). Then a link like
+`https://yourdomain/<token>` opens the **Mini App** straight away (not the bot chat):
+1. force-sub channels are shown **inside** the Mini App (Join buttons + Verify)
+2. daily limit / cooldown messages appear inside it too
+3. the ad is shown and verified inside it (same Monetag / TADS / Adsun / Adexium flow as before)
+4. after the verified ad the bot **only sends the files** to the user's chat
+
+If the bot cannot write to the user yet, the Mini App asks for permission (`requestWriteAccess`) or shows an "Open bot" button.
+Links of an Autoposter channel that has its OWN bot still open that channel bot. `LINK_MINIAPP=0` restores the old behaviour.
+Code: `handlers/start.py -> web_access`, `utils/ads.py -> gate(web=True)`, `utils/player_home.py -> /api/home/open`.

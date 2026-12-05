@@ -25,6 +25,7 @@ from aiohttp import web
 import config
 from database import db
 from database.db import settings as S
+from utils import ads
 from utils import chanbots
 from utils import home
 from utils import premium
@@ -64,6 +65,32 @@ async def go(request: web.Request) -> web.Response:
     if not name:
         return web.json_response({"ok": False, "why": "busy"}, headers=hdr)
     return web.json_response({"ok": True, "url": f"https://t.me/{name}?start={token}"}, headers=hdr)
+
+
+async def open_api(request: web.Request) -> web.Response:
+    """POST /api/home/open {initData, token} -> the next Mini App screen (see handlers.start.web_access). initData is HMAC-verified with the
+    MAIN bot token, so the user cannot be spoofed. The ad itself runs on /ad?s=<sid> (same Mini App), files go to the bot chat."""
+    hdr = {"Cache-Control": "no-store"}
+    try:
+        body = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(text="bad json")
+    user = ads.validate_init_data(str(body.get("initData", "")), config.BOT_TOKEN)
+    if not user:
+        raise web.HTTPUnauthorized(text="bad init data")
+    if ads._limited(user["id"]):
+        raise web.HTTPTooManyRequests(text="slow down")
+    token = str(body.get("token", ""))
+    if not TOKEN_RE.match(token):
+        return web.json_response({"state": "gone"}, headers=hdr)
+    from utils.helpers import main_bot
+    from handlers import start        # lazy: handlers.start imports utils.ads
+    bot = main_bot(request.app.get("bot"))
+    if bot is None:
+        return web.json_response({"state": "msg", "title": "Busy", "text": "The bot is busy right now. Please try again shortly."}, headers=hdr)
+    res = await start.web_access(bot, user, token)
+    res["bot"] = getattr(bot, "username", "") or ""
+    return web.json_response(res, headers=hdr)
 
 
 async def page(request: web.Request) -> web.Response:
@@ -163,6 +190,9 @@ color:var(--ink);background:#f1f9ff;border:1px solid var(--line)}
 .ov.on{display:flex}
 .ovc{width:100%;max-width:340px;padding:26px 22px;text-align:center;border-radius:20px;background:#fff;border:1px solid var(--line)}
 .ovc h2{margin:0 0 6px;font-weight:800;font-size:1.5rem;line-height:1.15}.ovc p{margin:0;color:var(--muted);font-size:1.06rem}
+#ovl{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+#ovl .btn{margin:0;font-size:1.08rem;padding:11px 14px}
+#ovl .btn.alt{background:#eaf6fe;color:var(--ink);box-shadow:none;border:1px solid var(--line)}
 .spin{width:40px;height:40px;margin:0 auto 14px;border-radius:50%;border:4px solid #d6eefb;border-top-color:var(--sky-d);animation:r .9s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}
 @keyframes up{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
@@ -204,7 +234,7 @@ color:var(--ink);background:#f1f9ff;border:1px solid var(--line)}
   <div class="fine">18+ only. By continuing you confirm you are an adult.</div>
 </main>
 
-<div class="ov" id="ov"><div class="ovc"><div class="spin" id="ovs"></div><h2 id="ovh">Opening your files</h2><p id="ovp">Please wait a moment.</p><button class="btn hide" id="ovb" type="button" style="margin-top:16px">Close</button></div></div>
+<div class="ov" id="ov"><div class="ovc"><div class="spin" id="ovs"></div><h2 id="ovh">Opening your files</h2><p id="ovp">Please wait a moment.</p><div id="ovl"></div><button class="btn hide" id="ovb" type="button" style="margin-top:16px">Close</button></div></div>
 
 <script>
 (function(){
@@ -252,10 +282,60 @@ function overlay(on,h,p,closable){
 }
 function reset(){ busy=false; $("go").disabled=false; $("go").textContent="Get Files"; }
 
+function olist(items){            /* buttons under the overlay text: [{t, fn, alt}] */
+  var h=$("ovl"); h.innerHTML="";
+  (items||[]).forEach(function(it){ var b=document.createElement("button"); b.type="button"; b.className="btn"+(it.alt?" alt":""); b.textContent=it.t; b.onclick=it.fn; h.appendChild(b); });
+}
+function show(h,p,items,closable){ overlay(true,h,p,!!closable&&!(items&&items.length)); olist(items); $("ovs").classList.toggle("hide",!!(items&&items.length)||!!closable); }
+
+/* the whole flow runs INSIDE the Mini App: force-sub -> (limit) -> ad -> verify; the bot chat only receives the files */
+async function flow(token, again){
+  var d, j;
+  try{
+    var r = await fetch("/api/home/open",{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},
+                        body:JSON.stringify({initData:tg.initData,token:token})});
+    if(!r.ok) throw new Error("http "+r.status);
+    j = await r.json();
+  }catch(e){
+    show("Connection problem","Please check your connection and try again.",[{t:"Try again",fn:function(){ flow(token); }}]); return;
+  }
+  var st = j.state;
+  if(st==="ad"){ show("Loading ad","Please wait…"); location.replace("/ad?s="+encodeURIComponent(j.sid)+location.hash); return; }
+  if(st==="done"){
+    show("Done!","Your files are being sent to the chat.");
+    setTimeout(function(){ try{ if(j.bot && tg.openTelegramLink){ tg.openTelegramLink("https://t.me/"+j.bot); } }catch(e){} try{ tg.close(); }catch(e){} },900); return;
+  }
+  if(st==="join"){
+    var items=(j.channels||[]).map(function(c){ return {t:"Join "+c.title, alt:true, fn:function(){ openAny(c.url); }}; });
+    items.push({t:"Verify", fn:function(){ show("Checking…","Please wait a moment."); flow(token,true); }});
+    show("Join to unlock", again ? "You have not joined all channels yet. Join them, then tap Verify." : "Join the channel(s) below, then tap Verify.", items); return;
+  }
+  if(st==="need_start"){
+    var ask=function(){
+      var ok=function(){ flow(token); };
+      try{ if(tg.requestWriteAccess){ tg.requestWriteAccess(function(allowed){ if(allowed){ ok(); } else { openBot(); } }); return; } }catch(e){}
+      openBot();
+    };
+    var openBot=function(){ show("Start the bot once","Tap the button, press START in the chat, then open your file link again.",[{t:"Open bot",fn:function(){ openTg("https://t.me/"+(j.bot||BOOT.bot)); }}]); };
+    show("Allow the bot to send files","So the bot can send your files here, tap Allow.",[{t:"Allow",fn:ask}]); return;
+  }
+  if(st==="redirect"){ openTg(j.url); setTimeout(function(){ try{ tg.close(); }catch(e){} },900); return; }
+  if(st==="msg"){ show(j.title||"Please wait",j.text||"",[{t:"Try again",fn:function(){ show("Checking…","Please wait a moment."); flow(token); }}]); return; }
+  if(st==="banned"){ show("Not allowed","You cannot use this bot.",null,true); return; }
+  show("Link not working","This link is invalid or has been revoked.",null,true);
+}
+
 async function openFile(p, fromLink){
   if(busy) return; busy = true;
   $("go").disabled = true; $("go").textContent = "Checking link…";
-  if(fromLink) overlay(true,"Opening your files","Please wait a moment.",false);
+  if(tg && tg.initData){                            /* inside Telegram: do everything in the Mini App */
+    overlay(true,"Opening your files","Please wait a moment.",false);
+    olist([]);
+    await flow(p.t);
+    busy=false; $("go").disabled=false; $("go").textContent="Get Files";
+    return;
+  }
+  if(fromLink) overlay(true,"Opening your files","Please wait a moment.",false);   /* opened in a normal browser: old behaviour (open the bot) */
   try{
     var r = await fetch("/api/home/go?t="+encodeURIComponent(p.t)+(p.c?"&c="+encodeURIComponent(p.c):""),{cache:"no-store"});
     var j = await r.json();
@@ -297,7 +377,7 @@ $("pb").onclick = function(){
     navigator.clipboard.readText().then(put,function(){ $("inp").focus(); setMsg("Clipboard access was denied. Long-press the field and choose Paste."); });
   } else { $("inp").focus(); }
 };
-$("ovb").onclick = function(){ overlay(false); };
+$("ovb").onclick = function(){ overlay(false); olist([]); };
 
 /* title: first word plain, the rest in the blue gradient (same as the landing page) */
 (function(){ var w=(BOOT.brand||"").split(" "), h=$("ttl"); if(w.length>1){ h.textContent=w[0]+" "; var sp2=document.createElement("span"); sp2.textContent=w.slice(1).join(" "); h.appendChild(sp2); } else { h.textContent=""; var s1=document.createElement("span"); s1.textContent=BOOT.brand||""; h.appendChild(s1); } })();

@@ -221,6 +221,61 @@ async def request_access(bot, chat_id: int, link: dict):
     await deliver(bot, chat_id, link)
 
 
+async def web_access(bot, user, token: str) -> dict:
+    """Mini App version of  /start <token> -> force-sub -> cooldown / limit -> ad -> files.  NOTHING is sent to the chat except the files.
+    Returns the screen the Mini App must show next (utils/player_home.py -> POST /api/home/open):
+      {"state": "gone"|"banned"|"need_start"}
+      {"state": "redirect", "url"}                      the link belongs to a channel bot: open that bot
+      {"state": "join", "channels": [{"title","url"}]}  force-sub: join, then call again
+      {"state": "msg", "title", "text"}                 cooldown / daily limit / ad limit
+      {"state": "ad", "sid"}                            watch the ad on /ad?s=<sid> (verification + delivery happen there)
+      {"state": "done"}                                 files are on their way into the bot chat"""
+    uid = user["id"]
+    banned, link = await asyncio.gather(db.touch_user(uid), db.get_link(token))
+    if banned and not is_admin(uid):
+        return {"state": "banned"}
+    if not link:
+        return {"state": "gone"}
+    if not is_admin(uid):
+        cid = link.get("chan")
+        missing = await get_missing(bot, uid, cid)
+        if missing:
+            return {"state": "join", "channels": [{"title": ch["title"][:40], "url": ch["link"]} for ch in missing]}
+    if not is_admin(uid):
+        name = chanbots.runtime.handoff(link)
+        if name:
+            return {"state": "redirect", "url": f"https://t.me/{name}?start={token}"}
+    try:                                         # can the bot write to this user? (needed to forward the files)
+        await bot.send_chat_action(uid, "typing")
+    except Forbidden:
+        return {"state": "need_start"}
+    except TelegramError:
+        pass
+
+    free = bool(link.get("no_ads"))
+    vip = not is_admin(uid) and await premium.is_active(uid)
+    if not is_admin(uid) and not vip:
+        wait = COOLDOWN_SECONDS - (time.monotonic() - _last_open.get(uid, 0.0))
+        if wait > 0:
+            return {"state": "msg", "title": "Please wait", "text": f"Next link in {int(wait) + 1} sec."}
+        _last_open[uid] = time.monotonic()
+        if len(_last_open) > 20000:
+            _last_open.clear()
+        cost = await db.link_cost(link)
+        if not free and cost and S.get("ads_enabled") and await db.used_today(uid) + cost > db.limit_value():
+            return {"state": "msg", "title": "Daily limit reached",
+                    "text": f"Only {db.limit_value()} links per day. Come back tomorrow (resets 12:00 AM IST)."
+                            + (" Or go Premium for no ads." if premium.ready() else "")}
+    if not free and not vip:
+        g = await ads.gate(bot, uid, link, web=True)
+        if g:
+            return g
+    task = asyncio.create_task(deliver(bot, uid, link))      # files are forwarded into the bot chat
+    ads._tasks.add(task)
+    task.add_done_callback(ads._tasks.discard)
+    return {"state": "done"}
+
+
 async def deliver(bot, chat_id: int, link: dict):
     """Daily-limit gate (admins exempt). A link uses `cost` counts (default 1), however many files it has."""
     ids = [i for i in link["ids"] if i]          # slots not restored yet are None

@@ -374,16 +374,20 @@ async def pick_network(uid: int, bk=None, nets=None) -> str:
     return random.choices(nets, weights=ws)[0] if sum(ws) > 0 else random.choice(nets)
 
 
-async def gate(bot, chat_id: int, link: dict) -> bool:
+async def gate(bot, chat_id: int, link: dict, web: bool = False):
     """Send the 'watch ad' Mini App button FROM THE BOT THE USER IS TALKING TO (main bot or the channel's own bot).
-    True = gate sent (don't deliver yet), False = deliver right away."""
+    True = gate sent (don't deliver yet), False = deliver right away.
+    web=True (user is ALREADY inside the Mini App, utils/player_home.py): nothing is sent to the chat. Returns
+    None = no ad needed (deliver right away) | {"state": "msg", "title", "text"} (ad limit / wait) | {"state": "ad", "sid"}."""
     if not S.get("ads_enabled"):
-        return False
+        return None if web else False
     if await premium.is_active(chat_id):
-        return False                                     # Premium members never see an ad
+        return None if web else False                    # Premium members never see an ad
     need = await db.link_ads(link)                       # channel-wise (live): how many ads (0 = none)
     if need <= 0:
-        return False
+        return None if web else False
+    if web:
+        return await _gate_web(bot, chat_id, link, need)
     admin = is_admin(chat_id)
     if admin and not S.get("ads_admin_test"):
         return False   # admins skip ads (turn on "Test as admin" in Panel -> Ads to see the gate yourself)
@@ -456,6 +460,55 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
         await db.ads_col.update_one({"_id": sid}, {"$set": {"status": "expired"}})
         return False  # can't show the gate (user blocked bot / Telegram error) -> normal delivery path decides
     return True
+
+
+async def _gate_web(bot, chat_id: int, link: dict, need: int):
+    """gate() for a user who is ALREADY inside the Mini App: same checks and the same one-time session, but the 'watch ad' step
+    happens on the next screen of the Mini App (no chat message). The files are still delivered into the bot chat after the ad."""
+    admin = is_admin(chat_id)
+    if admin and not S.get("ads_admin_test"):
+        return None
+    bk = chanbots.runtime.chan_of(bot)                   # always None (main bot) here
+    cfg = await resolve(bk)
+    if not cfg["nets"] or not mini_app_ready():
+        await notify_owner(bot, f"ads_cfg:{bk}",
+                           "⚠️ <b>ADS NOT CONFIGURED</b>\n\n"
+                           f"{'NO AD NETWORK IS ON' if not cfg['nets'] else 'BASE_URL IS NOT A PUBLIC HTTPS URL'}.\n"
+                           "FILES GO OUT WITHOUT ADS UNTIL YOU FIX IT IN PANEL ▸ MONETIZATION ▸ ADS.", every=300)
+        return None
+    if not admin:
+        cap, gap = daily_cap(), min_gap()
+        if cap > 0 and await ads_today(chat_id) + need > cap:
+            return {"state": "msg", "title": "Ad limit reached",
+                    "text": "You have reached today's ad limit. Come back tomorrow" + (" or go Premium for no ads." if premium.ready() else ".")}
+        if gap > 0:
+            wait = (await last_ad(chat_id)).get("t", 0) + gap * 60 - time.time()
+            if wait > 0:
+                return {"state": "msg", "title": "Please wait",
+                        "text": f"Next ad in {int(wait // 60) + 1} min. Open this link again then."}
+    async for old in db.ads_col.find({"uid": chat_id, "status": "open"}, {"msg_id": 1, "bk": 1}):   # one open gate per user
+        ob = _bot_of(old.get("bk"), bot)
+        if old.get("msg_id") and ob is not None:
+            try:
+                await ob.delete_message(chat_id, old["msg_id"])
+            except TelegramError:
+                pass
+    await db.ads_col.update_many({"uid": chat_id, "status": "open"}, {"$set": {"status": "expired"}})
+    net = await pick_network(chat_id, bk, cfg["nets"])
+    sid = secrets.token_hex(12)
+    now = time.time()
+    await db.ads_col.insert_one({
+        "_id": sid, "uid": chat_id, "token": link["_id"], "status": "open", "created": now, "mini": True,
+        "exp": now + SESSION_TTL, "expire_at": _utcnow() + dt.timedelta(seconds=SESSION_TTL + 600),
+        "need": need, "done_n": 0,
+        "attempts": 0, "fails": 0, "outcome_n": 0, "attempt_started": 0.0,
+        "ad_seen": False, "shown": False, "fallback": False, "blocked": None, "probe_at": 0.0,
+        "bk": bk, "zk": cfg["zk"], "zone": cfg["zone"], "sdk": cfg["sdk"], "pv": cfg["pv"],
+        "net": net, "nets": cfg["nets"], "tads": cfg["tads"], "adsun": cfg["adsun"], "adexium": cfg["adexium"], "switches": 0, "nf_nets": [],
+    })
+    await db.stat_inc(gates=1)
+    await db.bot_stat_inc(chanbots.MAIN if bk is None else bk, gates=1)
+    return {"state": "ad", "sid": sid}
 
 
 async def _limit_msg(bot, chat_id: int, title: str, line1: str, line2: str):
@@ -989,8 +1042,10 @@ async def page(request):
     if not sid:                                   # no ad session: this is the Player homepage (paste box, features, direct links)
         from utils import player_home             # lazy: player_home imports utils.home / premium
         return await player_home.page(request)
-    s = await db.ads_col.find_one({"_id": sid}, {"zone": 1, "sdk": 1, "pv": 1, "net": 1, "tads": 1, "adsun": 1, "adexium": 1}) if sid else None
-    boot = {**_cfg_of(s or {}), "support": SUP.url() or ""}   # zone / SDK of the bot that sent this button (baked in: no init round trip)
+    s = await db.ads_col.find_one({"_id": sid}, {"zone": 1, "sdk": 1, "pv": 1, "net": 1, "tads": 1, "adsun": 1, "adexium": 1, "mini": 1}) if sid else None
+    mb = main_bot(request.app.get("bot"))
+    boot = {**_cfg_of(s or {}), "support": SUP.url() or "",
+            "bot": (mb.username if (s or {}).get("mini") and mb is not None and getattr(mb, "username", None) else "")}   # zone / SDK of the bot that sent this button (baked in: no init round trip)
     return web.Response(text=PAGE.replace("__BOOT__", json.dumps(boot).replace("</", "<\\/")),
                         content_type="text/html", charset="utf-8", headers={
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})

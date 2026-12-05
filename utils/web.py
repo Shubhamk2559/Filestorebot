@@ -14,6 +14,7 @@ import time
 
 from aiohttp import web
 
+import config
 from database import db
 from utils import ads
 from utils import chanbots
@@ -55,6 +56,8 @@ async def open_link(request: web.Request) -> web.StreamResponse:
         cb = chanbots.runtime.handoff(link)
     if cb:
         raise web.HTTPFound(f"https://t.me/{cb}?start={token}", headers={"Cache-Control": "no-store"})
+    if config.MINIAPP_FIRST:                      # main bot: open the Mini App (force-sub + ad + verify there), not the bot chat
+        raise web.HTTPFound(f"{config.MINIAPP_LINK}?startapp={token}", headers={"Cache-Control": "no-store"})
     bot = request.app.get("bot")
     if not bot or not bot.username:
         raise web.HTTPServiceUnavailable(text="Please try again in a moment.")
@@ -89,6 +92,7 @@ async def start_web_server(port: int, bot=None):
     app.router.add_get("/", home.page)                       # landing page (utils/home.py)
     app.router.add_get("/assets/home-image", home.image)
     app.router.add_get("/api/home/go", player_home.go)        # Player homepage: pasted link -> the bot that must open
+    app.router.add_post("/api/home/open", player_home.open_api)   # Mini App: force-sub / limit / ad session / delivery for a file link
     app.router.add_get("/health", health)
     app.router.add_get("/support", open_support)             # permanent link to the Support Bot
     app.router.add_get("/{token:[A-Za-z0-9_-]{6,64}}", open_link)   # keep LAST: fixed routes above win

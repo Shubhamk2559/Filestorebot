@@ -364,7 +364,10 @@ async function claim(){
   }
   if(c.ok){
     ui("✅","Done!","Your files are being sent to the chat.");
-    setTimeout(function(){try{tg.close()}catch(e){}},500);
+    setTimeout(function(){
+      try{ if(cfg.bot && tg.openTelegramLink){ tg.openTelegramLink("https://t.me/"+cfg.bot); } }catch(e){}   /* Mini-App-first link: show the chat with the files */
+      try{tg.close()}catch(e){}
+    },500);
   }else{
     ui("⚠️","Could not unlock","Please go back to the chat and open your file link again.");
   }
