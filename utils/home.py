@@ -67,6 +67,18 @@ async def image(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(path, headers={"Content-Type": mime, "Cache-Control": "public, max-age=3600"})
 
 
+FEATURES = """<div class="div">Why File XStream</div>
+<div class="feat">
+<div><i>⚡</i><b>Instant delivery</b><small>Files land straight in your Telegram chat.</small></div>
+<div><i>🎞</i><b>Original quality</b><small>Files are forwarded as uploaded, not re-compressed.</small></div>
+<div><i>🆓</i><b>Free to use</b><small>No sign-up, no payment. One short ad keeps it free.</small></div>
+<div><i>🛡</i><b>Safe links</b><small>Creators can revoke any link at any time.</small></div>
+<div><i>⏳</i><b>Auto-delete</b><small>Some chats clear files after a set time. Save them early.</small></div>
+<div><i>🟢</i><b>Always online</b><small>Open a link any time, day or night.</small></div>
+</div>
+<div class="types"><span>🎬 Videos</span><span>🖼 Photos</span><span>📄 Documents</span><span>🎵 Audio</span><span>🗜 ZIP packs</span></div>
+"""
+
 PLANE = ('<svg viewBox="0 0 24 24" width="{s}" height="{s}" aria-hidden="true"><path fill="#fff" '
          'd="M21.9 3.6 2.8 10.9c-1.3.5-1.3 1.3-.2 1.6l4.9 1.5 1.9 5.8c.2.6.1.8.7.8.4 0 .6-.2.9-.5l2.3-2.3 4.8 3.5'
          'c.9.5 1.5.2 1.7-.8l3.2-15.1c.3-1.2-.5-1.8-1.4-1.4ZM8.5 13.6l9.9-6.2c.5-.3.9-.1.5.2l-8.1 7.3-.3 3.3-2-4.6Z"/></svg>')
@@ -108,6 +120,13 @@ color:var(--ink);background:#f1f9ff;border:1px solid var(--line)}
 color:#fff;text-decoration:none;font-weight:700;font-size:1.24rem;line-height:1.2;background:linear-gradient(180deg,#4db3f0,#2b8fd8);
 box-shadow:0 8px 18px rgba(43,143,216,.32)}
 .btn:active{transform:translateY(1px);box-shadow:0 4px 10px rgba(43,143,216,.3)}
+.feat{display:grid;grid-template-columns:1fr 1fr;gap:9px;text-align:left}
+.feat>div{padding:11px 12px;border-radius:15px;background:#f1f9ff;border:1px solid var(--line)}
+.feat i{display:block;font-style:normal;font-size:1.35rem;line-height:1}
+.feat b{display:block;margin-top:5px;font-weight:700;font-size:1.04rem;line-height:1.15}
+.feat small{display:block;margin-top:2px;color:var(--muted);font-size:.88rem;font-weight:500;line-height:1.25}
+.types{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:10px}
+.types span{padding:3px 11px;border-radius:99px;background:#fff;border:1px solid var(--line);font-size:.92rem;font-weight:700;color:var(--ink)}
 .on{margin-top:16px;color:var(--muted);font-size:1rem;font-weight:600}
 .on b{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--sky-d);margin-right:8px;vertical-align:1px}
 .sup{display:inline-block;margin-top:6px;color:var(--muted);font-size:1rem;font-weight:600;text-decoration:underline;text-underline-offset:3px}
@@ -119,10 +138,10 @@ box-shadow:0 8px 18px rgba(43,143,216,.32)}
 
 async def page(request: web.Request) -> web.Response:
     bot = request.app.get("bot")
-    title = os.getenv("HOME_TITLE", "Desi Baddie").strip() or "Desi Baddie"
+    title = os.getenv("HOME_TITLE", "File XStream").strip() or "File XStream"
     first, _, rest = title.partition(" ")
     t1, t2 = html.escape(first), html.escape(rest)
-    text = html.escape(os.getenv("HOME_TEXT", "Your private collection is just one tap away."))
+    text = html.escape(os.getenv("HOME_TEXT", "Fast, simple file sharing on Telegram. Open a link, tap once, get your files."))
     button = html.escape(os.getenv("HOME_BUTTON", "Open on Telegram"))
     link = html.escape(_link(bot), quote=True)
     has_img = _image()[0] is not None
@@ -160,6 +179,14 @@ async def page(request: web.Request) -> web.Response:
 {chan}
 <div class="div">Telegram bot</div>
 <a class="btn" href="{link}">{PLANE.format(s=21)}<span>{button}</span></a>
+{FEATURES}
+<div class="div">How it works</div>
+<div class="feat" style="grid-template-columns:1fr">
+<div><b>1. Open a file link</b><small>Links shared by creators open the player inside Telegram.</small></div>
+<div><b>2. See what is inside</b><small>The player shows how many files there are and the total size.</small></div>
+<div><b>3. Tap to unlock</b><small>Join the channel if asked, watch one short ad, done.</small></div>
+<div><b>4. Receive your files</b><small>Everything arrives in your Telegram chat with the bot.</small></div>
+</div>
 </section>
 <div class="on"><b></b>Always Online</div>
 {sup}

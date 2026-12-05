@@ -122,7 +122,7 @@ async def info_api(request: web.Request) -> web.Response:
 async def page(request: web.Request) -> web.Response:
     bot = request.app.get("bot")
     ch = home._channel(bot)
-    title = os.getenv("HOME_TITLE", "Desi Baddie").strip() or "Desi Baddie"
+    title = os.getenv("HOME_TITLE", "File XStream").strip() or "File XStream"
     boot = {
         "brand": title,
         "img": home._image()[0] is not None,
@@ -208,6 +208,13 @@ color:var(--ink);background:#f1f9ff;border:1px solid var(--line)}
 .ad{position:relative;width:100%;margin-top:14px;border-radius:18px;overflow:hidden;border:1px solid var(--line);background:#fff}
 .ad .tag{position:absolute;top:8px;left:8px;padding:2px 8px;border-radius:7px;font-size:.72rem;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);background:rgba(255,255,255,.88)}
 .ad img{display:block;width:100%;height:auto;aspect-ratio:16/7;object-fit:cover}
+.feat{display:grid;grid-template-columns:1fr 1fr;gap:9px;text-align:left}
+.feat>div{padding:11px 12px;border-radius:15px;background:#f1f9ff;border:1px solid var(--line)}
+.feat i{display:block;font-style:normal;font-size:1.35rem;line-height:1}
+.feat b{display:block;margin-top:5px;font-weight:700;font-size:1.04rem;line-height:1.15}
+.feat small{display:block;margin-top:2px;color:var(--muted);font-size:.88rem;font-weight:500;line-height:1.25}
+.types{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:10px}
+.types span{padding:3px 11px;border-radius:99px;background:#fff;border:1px solid var(--line);font-size:.92rem;font-weight:700;color:var(--ink)}
 .on{margin-top:16px;color:var(--muted);font-size:1rem;font-weight:600}
 .on b{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--sky-d);margin-right:8px;vertical-align:1px}
 .sup{display:inline-block;margin-top:6px;color:var(--muted);font-size:1rem;font-weight:600;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
@@ -258,11 +265,19 @@ color:var(--ink);background:#f1f9ff;border:1px solid var(--line)}
     <div class="div">How it works</div>
     <div class="steps">
       <div class="gstep"><div class="gh"><span class="n">1</span><span>Copy a file link<small>Use a link shared by the creator.</small></span></div></div>
-      <div class="gstep"><div class="gh"><span class="n">2</span><span>Paste it here, or tap it<small>Links in channel posts open this player directly.</small></span></div></div>
-      <div class="gstep" id="stAd"><div class="gh"><span class="n">3</span><span>Watch a short ad<small>Ads keep this service free for everyone.</small></span></div></div>
-      <div class="gstep"><div class="gh"><span class="n" id="lastn">4</span><span>Receive your files<small>They are forwarded straight to your Telegram chat.</small></span></div></div>
+      <div class="gstep"><div class="gh"><span class="n">2</span><span>Open it, or paste it here<small>Links in channel posts open this player directly and paste themselves.</small></span></div></div>
+      <div class="gstep" id="stAd"><div class="gh"><span class="n">3</span><span>Tap the button, watch a short ad<small>Ads keep this service free for everyone.</small></span></div></div>
+      <div class="gstep"><div class="gh"><span class="n" id="lastn">4</span><span>Receive your files<small>You first see how many files and how many MB. They are forwarded straight to your Telegram chat.</small></span></div></div>
     </div>
-    <div class="note"><b>Free to use.</b> Files are delivered inside Telegram and links can be revoked by the owner at any time.</div>
+    <div class="div">Why File XStream</div>
+    <div class="feat">
+      <div><i>⚡</i><b>Instant delivery</b><small>Files land straight in your Telegram chat.</small></div>
+      <div><i>🎞</i><b>Original quality</b><small>Forwarded as uploaded, not re-compressed.</small></div>
+      <div><i>🆓</i><b>Free to use</b><small>No sign-up, no payment.</small></div>
+      <div><i>🛡</i><b>Safe links</b><small>Creators can revoke any link anytime.</small></div>
+    </div>
+    <div class="types"><span>🎬 Videos</span><span>🖼 Photos</span><span>📄 Documents</span><span>🎵 Audio</span><span>🗜 ZIP packs</span></div>
+    <div class="note" style="margin-top:14px"><b>Free to use.</b> Files are delivered inside Telegram and links can be revoked by the owner at any time.</div>
 
     <div id="chw"></div>
   </section>
