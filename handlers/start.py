@@ -113,6 +113,11 @@ async def send_gate(context, user, chat_id: int, token: str = "", missing=None, 
     rows = grid([url_btn(f"📢 {ch['title'][:28]}", ch["link"], raw=True) for ch in channels])
     rows.append([ub("✅ Verify" if token else "🔄 Verify", f"chk:{token}")])
     rows += SUP.row(token)
+    if not token and chanbots.runtime.chan_of(context.bot) is None and S.get("partners_open"):
+        from utils import partners
+        btn = partners.app_button()
+        if btn:                                     # main bot, plain /start: how to become a partner (Mini App)
+            rows.append([btn])
 
     await call(context.bot.send_message, chat_id, render_caption(GATE_TEXT, user), reply_markup=kb(rows),
                parse_mode=ParseMode.HTML)
@@ -279,6 +284,8 @@ async def web_access(bot, user, token: str) -> dict:
 async def deliver(bot, chat_id: int, link: dict):
     """Daily-limit gate (admins exempt). A link uses `cost` counts (default 1), however many files it has."""
     ids = [i for i in link["ids"] if i]          # slots not restored yet are None
+    if not ids and link.get("sf"):               # partner link: the files live in SaveFiles (utils/partners.py)
+        ids = ["sf"]
     if not ids:
         await _unavailable(bot, chat_id)
         return
@@ -314,6 +321,12 @@ async def deliver(bot, chat_id: int, link: dict):
 
 async def _deliver(bot, chat_id: int, link: dict) -> int:
     """Forward the link's files into the chat. Returns how many files the user actually received."""
+    if link.get("sf"):                           # partner link: STREAM messages (Watch + SaveFiles), nothing is forwarded
+        from utils import partners
+        n = await partners.deliver_stream(bot, chat_id, link)
+        if n <= 0:
+            await _unavailable(bot, chat_id)
+        return n
     channel = S.get("db_channel")
     if not channel:
         await call(bot.send_message, chat_id, head("⚠️", "Not Ready", "THE BOT IS NOT SET UP YET. TRY AGAIN LATER."),

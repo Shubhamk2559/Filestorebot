@@ -102,6 +102,7 @@ def monetization_panel(owner: bool):
     if owner:
         items.append(("💎 Premium", "adm:prem"))
         items.append(("📈 Earnings", "adm:an"))
+        items.append(("🤝 Partners", "adm:pt"))
     return kb(grid(items), ub("🔙 Back", "adm:home"))
 
 

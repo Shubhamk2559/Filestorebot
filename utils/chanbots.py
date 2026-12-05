@@ -47,6 +47,7 @@ class Runtime:
         self.names: dict = {}       # channel id -> bot username
         self.by_token: dict = {}    # bot token -> channel id
         self.errors: dict = {}      # channel id -> why it could not start (shown in the panel)
+        self.partner_ids: set = set()   # ids (= partner user ids) whose bot is a PARTNER bot (utils/partners.py)
         self.main_bot = None
 
     # ------------------------------------------------------------ lookups (cheap, no I/O)
@@ -83,7 +84,7 @@ class Runtime:
         return self.username(cid) if cid is not None else None
 
     # ------------------------------------------------------------ application
-    def _build(self, token: str):
+    def _build(self, token: str, cid=None):
         app = (ApplicationBuilder().token(token)
                .defaults(Defaults(parse_mode=ParseMode.HTML))
                .concurrent_updates(64)
@@ -92,6 +93,13 @@ class Runtime:
                .build())
         private = filters.ChatType.PRIVATE
         from handlers import start as H                      # lazy: handlers.start imports utils.ads, which imports this module
+        if cid in self.partner_ids:                          # the partner himself: upload / panel (everybody else: normal user flow below)
+            from utils import partner_bot as PB
+            mine = private & filters.User(user_id=cid)
+            app.add_handler(CallbackQueryHandler(PB.on_cb, pattern=r"^pt:"))
+            app.add_handler(MessageHandler(mine & (filters.VIDEO | filters.Document.ALL | filters.ANIMATION), PB.on_media))
+            app.add_handler(MessageHandler(mine & filters.TEXT & ~filters.COMMAND, PB.on_text))
+            app.add_handler(MessageHandler(mine & ~filters.COMMAND & ~filters.TEXT, PB.on_text))   # forwarded media etc. -> panel
         app.add_handler(CommandHandler("start", on_start, filters=private))
         app.add_handler(CallbackQueryHandler(H.check_callback, pattern=r"^chk:"))   # "Verify" / "I've joined"
         app.add_handler(MessageHandler(private & ~filters.COMMAND, on_text))
@@ -112,7 +120,7 @@ class Runtime:
         other = self.by_token.get(token)
         if other is not None and other != cid:
             raise ValueError("this bot token is already used by another channel")
-        app = self._build(token)
+        app = self._build(token, cid)
         try:
             await app.initialize()                     # get_me -> InvalidToken for a wrong token
             await app.start()
@@ -136,6 +144,9 @@ class Runtime:
     async def stop(self, cid: int):
         app = self.apps.pop(cid, None)
         self.names.pop(cid, None)
+        if cid in self.partner_ids:
+            from utils import partner_bot as PB
+            await PB.mt.close(cid)                           # his big-file session goes with his bot
         if app:
             self.by_token.pop(app.bot.token, None)
             await self._teardown(app)
@@ -150,6 +161,8 @@ class Runtime:
 
         async def one(ch):
             cid, b = ch["_id"], db.chan_bot(ch)
+            if ch.get("partner"):
+                self.partner_ids.add(cid)
             try:
                 name = await self.start(cid, b["token"])
                 if name != b.get("username"):
@@ -227,6 +240,10 @@ async def on_start(update, context):
     context.user_data.clear()
     if banned and not admin:
         await msg.reply_text(head("🚫", "Banned", hl("YOU CANNOT USE THIS BOT.")))
+        return
+    if not token and cid in runtime.partner_ids and user.id == cid:       # the partner opens his own bot -> his panel
+        from utils import partner_bot as PB
+        await PB.send_panel(update, context)
         return
     if not token:
         if admin:

@@ -20,6 +20,7 @@ from utils import ads
 from utils import chanbots
 from utils import home
 from utils import player_home
+from utils import partner_web
 from utils import premium
 
 log = logging.getLogger(__name__)
@@ -88,6 +89,7 @@ async def start_web_server(port: int, bot=None):
     app = web.Application()
     app["bot"] = bot
     ads.setup_routes(app)   # /ad (Mini App), /api/ad/*, /monetag/postback
+    partner_web.setup_routes(app)   # /partner (Mini App), /api/pt/*, /w/<token>/<i> (stream player)
     premium.setup_routes(app)   # /premium (own payment page), /api/prem/*, /famgateway/webhook, /assets/pay/*
     app.router.add_get("/", home.page)                       # landing page (utils/home.py)
     app.router.add_get("/assets/home-image", home.image)

@@ -24,7 +24,10 @@ _cache: dict = {}  # (user_id, chat_id) -> expiry timestamp
 
 
 async def _is_member(bot, user_id: int, ch: dict) -> bool:
-    bot = main_bot(bot)          # the MAIN bot is admin in the force-sub channels (a channel bot is not) - it does the check
+    from utils import chanbots
+    partner = chanbots.runtime.chan_of(bot) in chanbots.runtime.partner_ids
+    if not partner:              # a PARTNER bot checks with itself (he made it admin there); every other bot: the MAIN bot is admin
+        bot = main_bot(bot)
     key = (user_id, ch["id"])
     now = time.time()
     if _cache.get(key, 0) > now:
@@ -49,6 +52,8 @@ async def _is_member(bot, user_id: int, ch: dict) -> bool:
                 return False
             # Bot not admin / channel removed -> don't lock users out, warn the owner.
             log.warning("Force-sub check failed for %s: %s", ch["id"], e)
+            if partner:
+                return True          # the partner's own channel: the owner is not bothered, users are not blocked
             await notify_owner(
                 bot, f"fsub{ch['id']}",
                 f"⚠️ <b>FORCE-SUB CHECK FAILED</b>\n\n<b>{html.escape(str(ch.get('title')))}</b>\n"
@@ -71,6 +76,9 @@ async def channels_for(cid=None) -> list:
 async def get_missing(bot, user_id: int, cid=None) -> list:
     """Return the force-sub channels the user has NOT joined (empty list = all good).
     cid = the Autoposter channel the link / bot belongs to (decides which force-sub list is used)."""
+    from utils import chanbots
+    if cid in chanbots.runtime.partner_ids and chanbots.runtime.chan_of(bot) != cid:
+        return []                # a partner's force-sub is enforced inside HIS bot (the main bot only redirects to it)
     channels = await channels_for(cid)
     if not channels:
         return []

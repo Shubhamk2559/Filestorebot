@@ -25,6 +25,7 @@ from handlers import backup as _backup          # noqa: F401  registers the Back
 from handlers import analytics as _analytics    # noqa: F401  registers the Earnings / Analytics screens
 from handlers import premium as _premium_panel  # noqa: F401  registers the Premium (FamGateway) panel screens
 from handlers import transfer as _transfer      # noqa: F401  registers the Transfer screens (user-account channel copy)
+from handlers import partners_panel as _partners_panel   # noqa: F401  registers the Partners screens (apply / approve / SaveFiles key)
 from handlers import usage as _usage            # noqa: F401  registers the VPS Usage / Plan advice screens
 from handlers import contact                    # users can message the owner through the bot (fallback)
 from handlers import support                    # Support Bot: second bot, one forum topic per user
@@ -62,7 +63,9 @@ async def post_init(app):
     app.bot_data["bt"] = asyncio.create_task(batch_loop(app.bot))        # Vault Pack worker (imgbb / Telegraph, resumable)
     app.bot_data["bk"] = asyncio.create_task(backup_loop(app.bot))      # daily auto-backup to the owner
     app.bot_data["us"] = asyncio.create_task(usage_loop())              # VPS usage sampler (CPU / RAM / bandwidth)
-    app.bot_data["pm"] = asyncio.create_task(premium_loop(app.bot))     # Premium: expiry reminders
+    app.bot_data["pm"] = asyncio.create_task(premium_loop(app.bot))
+    from utils import partner_bot as _pb
+    app.bot_data["mt"] = asyncio.create_task(_pb.mt.janitor())          # closes idle big-file sessions of partner bots     # Premium: expiry reminders
     app.bot_data["sup"] = asyncio.create_task(support.runtime.boot(app.bot))   # reconnect the Support Bot
     app.bot_data["reg"] = asyncio.create_task(register_bot(app.bot.username))   # links -> this bot (Cloudflare Worker)
     log.info("Bot @%s started (web on :%s, MTProto %s)", app.bot.username, config.PORT,
@@ -74,10 +77,13 @@ async def post_init(app):
 async def post_shutdown(app):
     await support.runtime.stop()
     await chanbots.runtime.stop_all()
+    from utils import partner_bot as _pb, savefiles as _sf
+    await _pb.mt.close_all()
+    await _sf.close()
     await mtproto.stop()
     from utils.transfer import session as _tr_session
     await _tr_session.stop()
-    for key in ("gc", "ap", "bt", "bk", "us", "pm", "sup"):
+    for key in ("gc", "ap", "bt", "bk", "us", "pm", "sup", "mt"):
         task = app.bot_data.get(key)
         if task:
             task.cancel()

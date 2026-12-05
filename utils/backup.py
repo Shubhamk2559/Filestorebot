@@ -34,7 +34,7 @@ from utils.helpers import call
 log = logging.getLogger(__name__)
 
 FORMAT = 1
-COLLECTIONS = ("settings", "users", "links", "files", "ap_channels", "ap_posts", "daily_stats")   # whitelist for restore
+COLLECTIONS = ("settings", "users", "links", "files", "ap_channels", "ap_posts", "daily_stats", "partners")   # whitelist for restore
 PART_LIMIT = 15 * 1024 * 1024        # compressed bytes per part (Bot API download limit is 20 MB)
 AUTO_EVERY = 24 * 3600
 JSON_OPTS = json_util.CANONICAL_JSON_OPTIONS

@@ -284,3 +284,20 @@ Set `MINIAPP_LINK` (BotFather `/newapp`, Web App URL = `BASE_URL/ad`, e.g. `http
 If the bot cannot write to the user yet, the Mini App asks for permission (`requestWriteAccess`) or shows an "Open bot" button.
 Links of an Autoposter channel that has its OWN bot still open that channel bot. `LINK_MINIAPP=0` restores the old behaviour.
 Code: `handlers/start.py -> web_access`, `utils/ads.py -> gate(web=True)`, `utils/player_home.py -> /api/home/open`.
+
+## 🤝 Partner programme (own bot per partner, files on SaveFiles, your ads)
+Anybody can apply in the **Mini App** (`https://<domain>/partner`, button on the main bot's /start). You approve in
+**Panel -> Monetization -> 🤝 Partners** (a message with Approve / Decline also arrives when somebody applies).
+
+**Partner side (all inside Telegram):** Mini App -> apply -> after approval send the token of a NEW bot (@BotFather) in the Mini App ->
+his bot starts inside this same process (no extra server, same MongoDB). He sends videos to HIS bot -> link. Panel in his bot:
+Batch, My Links (post to channel / delete), Channel, Force-Sub (3 channels, his bot must be admin there), Stats.
+
+**Storage:** all partner videos go to YOUR SaveFiles account (one folder per partner) - nothing is stored in the Database Channel.
+Set the key with `SAVEFILES_API_KEY` or Panel -> Partners -> SaveFiles Key. Files above 20 MB need `API_ID` + `API_HASH` (a Pyrogram session
+with the partner's bot token is opened on demand and closed when idle).
+
+**Viewers:** `https://<domain>/<token>?c=<partner id>` -> partner bot -> force-sub -> **your ad gate** (main zone / networks, partners cannot
+set their own) -> stream message (▶️ Watch = player Mini App `/w/...`, plus a SaveFiles link).
+
+**Pause:** Partners -> partner -> Pause stops his bot and his links. Backups include the `partners` collection.

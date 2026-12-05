@@ -59,6 +59,7 @@ stats_col = db["daily_stats"]         # _id="YYYY-MM-DD" (IST): views, gates, im
 bot_users_col = db["ap_bot_users"]    # _id="<chan>:<uid>", chan, uid, joined - who started a channel bot
 join_reqs_col = db["join_reqs"]       # _id="<chat>:<uid>", chat, uid, expire_at - a user who sent a join request to a force-sub channel
 bot_stats_col = db["bot_stats"]       # _id="<bot key>:<YYYY-MM-DD UTC>", key ("main" or channel id), day, rev, imp, clk, views ...
+partners_col = db["partners"]         # Partner programme: _id=user id, status pending/approved/rejected/suspended (utils/partners.py)
 prem_col = db["premium_orders"]       # Premium orders (FamGateway UPI): _id=our order id, uid, plan, price, status pending/paid/expired
 
 # A user can open at most this many links per day (admins are exempt). One link = 1 count, all its files are sent.
@@ -128,6 +129,9 @@ DEFAULTS = {
     # ---- Backup (utils/backup.py)
     "auto_backup": True,          # send a backup file to the owner every 24 h
     "bk_last": 0,                 # time of the last backup
+    # ---- Partner programme (utils/partners.py): partners get their own bot, files live in YOUR SaveFiles account, ads are yours
+    "partners_open": True,        # accept new applications from the Mini App
+    "sf_key": "",                 # SaveFiles API key (SAVEFILES_API_KEY in .env wins when set)
 }
 
 
@@ -163,7 +167,7 @@ class SettingsCache:
                                                  "support_token", "support_username", "support_enabled", "support_group",
                                                  "support_in_posts", "support_btn", "home_channel", "tads_secret", "adsun_secret",
                                                  "prem_enabled", "prem_plans", "prem_api_key", "prem_secret", "prem_unlimited",
-                                                 "prem_last_webhook")):
+                                                 "prem_last_webhook", "sf_key", "partners_open")):
         """Restore defaults but keep admins and the database channel."""
         kept = {k: self._data.get(k) for k in keep}
         fresh = copy.deepcopy(DEFAULTS)
@@ -190,6 +194,8 @@ async def init_db():
     await prem_col.create_index("expire_at", expireAfterSeconds=0)   # unpaid orders clean themselves (paid ones have no expire_at)
     await prem_col.create_index([("uid", 1), ("status", 1)])
     await prem_col.create_index("paid_at")
+    await partners_col.create_index("status")
+    await links_col.create_index("partner", sparse=True)
     await bot_users_col.create_index("chan")
     await join_reqs_col.create_index("expire_at", expireAfterSeconds=0)   # remembered requests clean themselves
     await bot_stats_col.create_index([("key", 1), ("day", 1)])
@@ -348,6 +354,10 @@ async def add_file(msg_id: int, kind: str, name: str, added_by: int, code=None, 
 
 async def link_info(link: dict) -> dict:
     """What a link holds, for the Mini App preview: {"files": n, "size": bytes (0 = unknown / not all files know their size), "kinds": {kind: n}}."""
+    if link.get("sf"):                                        # partner link (SaveFiles)
+        sf = link["sf"]
+        sizes = [int(f.get("size") or 0) for f in sf]
+        return {"files": len(sf), "size": sum(sizes) if all(sizes) else 0, "kinds": {"video": len(sf)}}
     ids = [i for i in link.get("ids", []) if i]
     kinds, size, known = {}, 0, 0
     async for d in files_col.find({"msg_id": {"$in": ids}}, {"kind": 1, "size": 1}):
@@ -389,7 +399,7 @@ async def restore_file(token: str, idx: int, new_msg_id: int, kind: str, name: s
 
 
 async def create_link(ids: list, creator: int, label: str, token: str = None, no_ads: bool = False,
-                      chan: int = None) -> str:
+                      chan: int = None, sf: list = None, partner: int = None) -> str:
     """no_ads=True: a free preview link - opened without the ad gate and without using the daily limit.
     chan = Autoposter channel id: the link then follows that channel's live Ads / Limit setting and is opened by
     that channel's own bot (when it has one)."""
@@ -400,6 +410,9 @@ async def create_link(ids: list, creator: int, label: str, token: str = None, no
         doc["no_ads"] = True
     if chan is not None:
         doc["chan"] = chan
+    if sf:                              # partner link: files live in SaveFiles, [{"code","name","kind","size","len"}]; ids stays empty
+        doc["sf"] = sf
+        doc["partner"] = partner
     await links_col.insert_one(doc)
     return token
 
@@ -503,12 +516,15 @@ async def earn_inc(**fields):
 
 async def list_links(skip: int, limit: int, creator=None):
     query = {"creator": creator} if creator is not None else {}
+    query["partner"] = {"$exists": False}                 # partner links (SaveFiles) have their own panel in the partner's bot
     cursor = links_col.find(query).sort("created", -1).skip(skip).limit(limit)
     return await cursor.to_list(limit)
 
 
 async def count_links(creator=None) -> int:
-    return await links_col.count_documents({"creator": creator} if creator is not None else {})
+    q = {"creator": creator} if creator is not None else {}
+    q["partner"] = {"$exists": False}
+    return await links_col.count_documents(q)
 
 
 # ---------------------------------------------------------------- auto-delete queue
@@ -670,7 +686,7 @@ async def jr_has(chat_id: int, uid: int) -> bool:
 
 
 async def ap_list_channels():
-    return await ap_channels_col.find({}).sort("created", 1).to_list(200)
+    return await ap_channels_col.find({"partner": {"$ne": True}}).sort("created", 1).to_list(200)   # partner bots are NOT autoposter channels
 
 
 # ---------------------------------------------------------------- one OWN BOT per Autoposter channel (utils/chanbots.py)
@@ -691,7 +707,7 @@ async def ap_clear_bot(cid: int):
 
 async def ap_bot_channels() -> list:
     """Every channel that has its own bot token."""
-    return await ap_channels_col.find({"bot.token": {"$exists": True, "$ne": ""}}).to_list(500)
+    return await ap_channels_col.find({"bot.token": {"$exists": True, "$ne": ""}, "suspended": {"$ne": True}}).to_list(2000)
 
 
 async def ap_bot_secret(cid: int, renew: bool = False) -> str:
